@@ -192,3 +192,39 @@ test("step preview has only a reviewed problem and the actual cell-centre axes",
   }
   assert.throws(() => stepPlan({ n: 10 }));
 });
+
+test("Codespaces restricts live POST to one explicit HTTPS origin behind a proxy", async () => {
+  const origin = "https://demo-3000.app.github.dev";
+  const previous = process.env.HYDRO_ORIGIN;
+  let server;
+  try {
+    process.env.HYDRO_ORIGIN = origin;
+    const { createApp } = await import("./api.mjs?cloud-test");
+    server = createApp(null, { mode: "live" });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = "http://127.0.0.1:" + server.address().port;
+    for (const from of [
+      undefined,
+      base,
+      origin + ".example.org",
+      origin.replace("demo", "other"),
+      origin,
+    ]) {
+      // Wrong confirmation stops before reservation or any network provider.
+      const response = await fetch(base + "/api/runs", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-Host": new URL(origin).host,
+          ...(from && { Origin: from }),
+        },
+        body: JSON.stringify({ slot: 1, confirm: "mock-1" }),
+      });
+      assert.equal(response.status, from === origin ? 409 : 403);
+    }
+  } finally {
+    server?.close();
+    if (previous === undefined) delete process.env.HYDRO_ORIGIN;
+    else process.env.HYDRO_ORIGIN = previous;
+  }
+});
