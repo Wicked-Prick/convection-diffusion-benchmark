@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import {
   hotspotRequest,
   readReply,
+  validationCategory,
   scoreHotspot,
   withToolResult,
 } from "./protocol.mjs";
@@ -51,11 +52,11 @@ test("hotspot: reviewed first bodies, same 16 points, no solution or local field
   const assisted = hotspotRequest("assisted", { reference });
   assert.equal(
     hash(direct),
-    "3e283c5a2c7ce10e1210d4f3ce90e14d68002a5de9b3639bc79e32c3b3bb2eee",
+    "e7e9fd7b6dd3145f4c99480e648cf39c0ca695fcb2fe364cc51d1ad8a15b40e8",
   );
   assert.equal(
     hash(assisted),
-    "a7ea860bc89f5639391430d762409f338fb82ae5af4c73c4046467aaac6aea5d",
+    "9b063fcb89883da999b60b8b6bddb647df559eb6dbfbb6b9eec2072b26663de3",
   );
   assert.deepEqual(direct.messages, assisted.messages);
   assert.equal(scenario.points.length, 16);
@@ -71,6 +72,32 @@ test("hotspot: reviewed first bodies, same 16 points, no solution or local field
       /0\.123456789|reference|private|RMSE|exact|response_sha256/i,
     );
   }
+  const schema = JSON.parse(
+    direct.messages[1].content.split("\n").find((s) => s.startsWith("{")),
+  );
+  assert.deepEqual(schema.required, ["values", "method_summary"]);
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.properties.values, {
+    type: "array",
+    minItems: 16,
+    maxItems: 16,
+    items: { type: "number" },
+  });
+  const summary = schema.properties.method_summary;
+  assert.equal(summary.additionalProperties, false);
+  assert.deepEqual(summary.required, [
+    "approach",
+    "formula_or_scheme",
+    "check",
+  ]);
+  assert.deepEqual(summary.properties.approach.enum, [
+    "analytical",
+    "discretization",
+    "other",
+  ]);
+  assert.equal(summary.properties.formula_or_scheme.maxLength, 240);
+  assert.equal(summary.properties.check.maxLength, 180);
+  assert.deepEqual(direct.response_format, { type: "json_object" });
   assert.ok(!direct.tools && !direct.tool_choice);
   assert.equal(assisted.tools.length, 1);
   assert.equal(assisted.tool_choice.function.name, tool.function.name);
@@ -215,6 +242,7 @@ test("hotspot: intent is durable before each mock transport call, no retries, sa
     for (const c of row.calls) {
       assert.deepEqual(c.usage, { total_tokens: 10 });
       assert.equal(c.http, 200);
+      assert.ok(!Object.hasOwn(c, "validation_error"));
     }
     const mock = {
       mode: "mock",
@@ -293,6 +321,11 @@ test("hotspot: tool failure, extra tool, timeout and unknown outcomes consume sl
     assert.equal(sent, round);
     const row = db.rows.get("liveassisted");
     assert.equal(Boolean(row.tool_called), round === 2);
+    for (const call of row.calls)
+      assert.equal(
+        Object.hasOwn(call, "validation_error"),
+        call.status === "invalid",
+      );
     assert.ok(!row.result && !row.metrics);
     assert.doesNotMatch(JSON.stringify(row), /private|reasoning_content/);
   }
@@ -314,4 +347,95 @@ test("hotspot: loss of audit before follow-up prevents second dispatch and re-us
   assert.equal(await run(), null);
   assert.equal(sent, 1);
   assert.equal(db.rows.get("liveassisted").status, "pending");
+});
+
+test("hotspot: invalid HTTP 200 records only the allowlisted category on the failing call", async () => {
+  const content = (data) => message({ content: JSON.stringify(data) });
+  const summary = (patch) =>
+    content({ ...answer, method_summary: { ...method_summary, ...patch } });
+  const toolReply = (calls) => message({ tool_calls: calls }, "tool_calls");
+  for (const [code, bad, firstTool] of [
+    ["provider_json", "private:malformed"],
+    ["provider_envelope", { ...finish, error: "private" }],
+    ["choices", { ...finish, choices: [] }],
+    ["message_shape", message({ role: "private" })],
+    ["finish_reason", message({ content: "private" }, "length")],
+    ["unexpected_tool", invoke],
+    ["tool_count", toolReply([tool, tool]), true],
+    ["tool_identity", toolReply([{ ...tool, type: "private" }]), true],
+    [
+      "tool_arguments",
+      toolReply([
+        { ...tool, function: { ...tool.function, arguments: '{"private":1}' } },
+      ]),
+      true,
+    ],
+    ["answer_json", message({ content: "private" })],
+    ["duplicate_key", message({ content: '{"values":"private","values":[]}' })],
+    ["answer_keys", content({ ...answer, extra: "private" })],
+    ["values_count", content({ ...answer, values: [] })],
+    ["values_type", content({ ...answer, values: Array(16).fill("private") })],
+    ["summary_keys", summary({ extra: "private" })],
+    ["summary_approach", summary({ approach: "private" })],
+    ["summary_formula", summary({ formula_or_scheme: "<code>private</code>" })],
+    ["summary_check", summary({ check: "private\n" })],
+  ]) {
+    const db = store();
+    const kind = firstTool ? "assisted" : "direct";
+    const provider = {
+      mode: "live",
+      send: async () =>
+        typeof bad === "string" ? new Response(bad) : Response.json(bad),
+    };
+    assert.equal(
+      (await attemptHotspot(db, provider, kind, reference)).status,
+      "invalid",
+    );
+    const row = db.rows.get("live" + kind);
+    assert.equal(row.calls.length, 1);
+    assert.equal(row.calls[0].validation_error, code);
+    assert.equal(row.calls[0].http, 200);
+    assert.ok(!Object.hasOwn(row, "validation_error"));
+    assert.ok(!row.result && !row.metrics);
+    assert.doesNotMatch(
+      JSON.stringify(row),
+      /private|reasoning_content|Invalid hotspot|SyntaxError|stack|malformed/,
+    );
+  }
+  const forged = Object.assign(new Error("private"), {
+    category: "answer_json",
+  });
+  assert.equal(validationCategory(forged), "validation_other");
+});
+
+test("hotspot: assisted validation failure on turn two keeps first audit and cannot re-open a historical slot", async () => {
+  const db = store();
+  let sent = 0;
+  const provider = {
+    mode: "live",
+    send: async () =>
+      Response.json(++sent === 1 ? invoke : message({ content: "private" })),
+  };
+  const run = () => attemptHotspot(db, provider, "assisted", reference);
+  assert.equal((await run()).status, "invalid");
+  const row = db.rows.get("liveassisted");
+  assert.equal(row.tool_called, true);
+  assert.equal(row.calls.length, 2);
+  assert.equal(row.calls[0].status, "valid");
+  assert.ok(!Object.hasOwn(row.calls[0], "validation_error"));
+  assert.equal(row.calls[1].validation_error, "answer_json");
+  assert.deepEqual(row.calls[1].usage, { total_tokens: 10 });
+  assert.doesNotMatch(JSON.stringify(row), /private|reasoning_content/);
+  const legacy = {
+    mode: "live",
+    kind: "direct",
+    status: "invalid",
+    calls: [{ http: 200, status: "invalid" }],
+  };
+  db.rows.set("livedirect", legacy);
+  const before = structuredClone(db.rows);
+  assert.equal(await run(), null);
+  assert.equal(await attemptHotspot(db, provider, "direct", reference), null);
+  assert.deepEqual(db.rows, before);
+  assert.equal(sent, 2);
 });

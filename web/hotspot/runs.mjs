@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   hotspotRequest,
   readReply,
+  validationCategory,
   withToolResult,
   checkValues,
   scoreHotspot,
@@ -120,6 +121,8 @@ async function issue(provider, request, call, signal, count) {
     return reply;
   } catch (e) {
     if (signal.aborted || e?.name === "TimeoutError") call.status = "timeout";
+    else if (call.status === "invalid")
+      call.validation_error = validationCategory(e);
     // Error messages may contain provider or private request material.
   } finally {
     call.ms = Math.round(performance.now() - started);

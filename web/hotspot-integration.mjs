@@ -267,3 +267,59 @@ test("hotspot: timeout consumes a reservation", () =>
     );
     assert.equal(count, 1);
   }));
+
+test("hotspot: PostgreSQL retains only the failure category and keeps legacy slots closed", () =>
+  isolated(async (db) => {
+    const values = reference().values;
+    const rows = () => db("hotspot_runs").orderBy("kind");
+    const legacy = {
+      mode: "live",
+      kind: "assisted",
+      status: "invalid",
+      request: {},
+      calls: JSON.stringify([{ step: 1, status: "invalid", http: 200 }]),
+      reference_sha256: "0".repeat(64),
+    };
+    await db("hotspot_runs").insert(legacy);
+    const [before] = await rows();
+    let count = 0;
+    const fake = {
+      mode: "live",
+      send: async () => {
+        count++;
+        return Response.json({
+          model: "deepseek-flash",
+          id: "offline-test",
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                role: "assistant",
+                reasoning_content: "discard-me-private",
+                content: JSON.stringify({
+                  values: [0],
+                  method_summary: { check: "discard-me-answer" },
+                }),
+              },
+            },
+          ],
+        });
+      },
+    };
+    assert.equal(
+      (await attemptHotspot(db, fake, "direct", values)).status,
+      "invalid",
+    );
+    for (const kind of ["direct", "assisted"])
+      assert.equal(await attemptHotspot(db, fake, kind, values), null);
+    assert.equal(count, 1);
+    const [old, current] = await rows();
+    assert.deepEqual(old, before);
+    assert.equal(current.calls[0].validation_error, "values_count");
+    assert.equal(current.result, null);
+    assert.equal(current.metrics, null);
+    assert.doesNotMatch(
+      JSON.stringify(current),
+      /discard-me|reasoning_content/,
+    );
+  }));

@@ -6,6 +6,33 @@ const { points, velocity, kappa, center, radius, t } = scenario;
 const count = points.length;
 const name = "read_hotspot_v1";
 const model = "deepseek-flash";
+// Prompt-only schema. The API still receives json_object for the final answer
+// and the same named, argument-free function for the first assisted turn.
+const approaches = ["analytical", "discretization", "other"];
+const answerSchema = {
+  type: "object",
+  required: ["values", "method_summary"],
+  additionalProperties: false,
+  properties: {
+    values: {
+      type: "array",
+      minItems: count,
+      maxItems: count,
+      items: { type: "number" },
+    },
+    method_summary: {
+      type: "object",
+      required: ["approach", "formula_or_scheme", "check"],
+      additionalProperties: false,
+      properties: {
+        approach: { type: "string", enum: approaches },
+        formula_or_scheme: { type: "string", minLength: 1, maxLength: 240 },
+        check: { type: "string", minLength: 1, maxLength: 180 },
+      },
+    },
+  },
+};
+
 const question = [
   "Найди поле phi(x,y,t) на единичном квадрате при t>0.",
   `dphi/dt + ${velocity[0]}*dphi/dx + ${velocity[1]}*dphi/dy = div(kappa(x)*grad(phi)).`,
@@ -14,14 +41,51 @@ const question = [
   "phi(x,y,0)=exp(1-1/(1-rho^2)) при rho<1, иначе 0.",
   `Вычисли phi при t=${t} в следующих точках [x,y].`,
   "points=" + JSON.stringify(points),
-  "Верни один JSON-объект с двумя полями values и method_summary.",
-  `values — массив из ${count} конечных чисел в порядке points. Сохрани доступную точность, по возможности не менее 8 значащих цифр.`,
-  "method_summary — объект с тремя строковыми полями. В approach укажи analytical, discretization или other. В formula_or_scheme укажи формулу или название метода (до 240 символов), в check — одну проверку (до 180 символов).",
-  "Только краткое публичное описание в 2–3 предложениях. Без хода рассуждений, кода, разметки и переносов строк.",
+  "Верни один итоговый объект JSON по схеме. Сохрани имена ключей и вложенность.",
+  JSON.stringify(answerSchema),
+  `В values помести ровно ${count} конечных чисел без кавычек в порядке points. Сохрани по возможности не менее 8 значащих цифр.`,
+  "В method_summary укажи тип подхода (approach), формулу или название метода (formula_or_scheme) и одну проверку (check).",
+  "Публичное описание в 2–3 предложениях. Строки без пробелов по краям, хода рассуждений, кода, разметки и переносов строк.",
 ].join("\n");
 
-function check(ok) {
-  if (!ok) throw Error("Invalid hotspot protocol");
+// Only constant categories may cross into persistent audit. Neither an error
+// message nor an object supplied by the provider is a source of category names.
+const categories = new Set([
+  "provider_json",
+  "provider_envelope",
+  "choices",
+  "message_shape",
+  "finish_reason",
+  "unexpected_tool",
+  "tool_count",
+  "tool_identity",
+  "tool_arguments",
+  "answer_json",
+  "duplicate_key",
+  "answer_keys",
+  "values_count",
+  "values_type",
+  "summary_keys",
+  "summary_approach",
+  "summary_formula",
+  "summary_check",
+]);
+
+class ValidationError extends Error {
+  constructor(category) {
+    super("Invalid hotspot protocol");
+    this.category = category;
+  }
+}
+
+export function validationCategory(error) {
+  return error instanceof ValidationError && categories.has(error.category)
+    ? error.category
+    : "validation_other";
+}
+
+function check(ok, category) {
+  if (!ok) throw new ValidationError(category);
 }
 
 export function hotspotRequest(kind) {
@@ -65,8 +129,8 @@ export function hotspotRequest(kind) {
 }
 
 // JSON.parse alone would silently accept duplicate keys (including escaped keys).
-function parse(text, key) {
-  check(typeof text === "string" && text.length <= 65536);
+function parse(text, key, category) {
+  check(typeof text === "string" && text.length <= 65536, category);
   let members = 0;
   let result;
   try {
@@ -81,10 +145,10 @@ function parse(text, key) {
       return v;
     });
   } catch {
-    throw Error("Invalid hotspot JSON");
+    throw new ValidationError(category);
   }
   const structure = text.replace(/"(?:[^"\\]|\\.)*"/gu, "");
-  check(members === structure.split(":").length - 1);
+  check(members === structure.split(":").length - 1, "duplicate_key");
   return result;
 }
 
@@ -105,26 +169,45 @@ function shortText(s, n) {
 }
 
 export function checkValues(values) {
+  check(Array.isArray(values), "values_type");
+  check(values.length === count, "values_count");
   check(
-    Array.isArray(values) &&
-      values.length === count &&
-      Array.from(values).every(
-        (v) => Number.isFinite(v) && Number.isFinite(v * v),
-      ),
+    Array.from(values).every(
+      (v) => Number.isFinite(v) && Number.isFinite(v * v),
+    ),
+    "values_type",
+  );
+}
+
+function checkKeys(data, schema, category) {
+  check(
+    data &&
+      typeof data === "object" &&
+      !Array.isArray(data) &&
+      Object.keys(data).length === schema.required.length &&
+      schema.required.every((k) => Object.hasOwn(data, k)),
+    category,
   );
 }
 
 function result(text, key) {
-  const r = parse(text, key);
-  checkValues(r?.values);
-  check(Object.keys(r).length === 2);
+  const r = parse(text, key, "answer_json");
+  checkKeys(r, answerSchema, "answer_keys");
+  checkValues(r.values);
   const m = r.method_summary;
+  const summary = answerSchema.properties.method_summary;
+  checkKeys(m, summary, "summary_keys");
+  check(approaches.includes(m.approach), "summary_approach");
   check(
-    m &&
-      Object.keys(m).length === 3 &&
-      ["analytical", "discretization", "other"].includes(m.approach) &&
-      shortText(m.formula_or_scheme, 240) &&
-      shortText(m.check, 180),
+    shortText(
+      m.formula_or_scheme,
+      summary.properties.formula_or_scheme.maxLength,
+    ),
+    "summary_formula",
+  );
+  check(
+    shortText(m.check, summary.properties.check.maxLength),
+    "summary_check",
   );
   return { values: r.values, method_summary: m };
 }
@@ -132,11 +215,12 @@ function result(text, key) {
 // The call metadata is retained even for a malformed model answer. Never copy
 // arbitrary provider fields, raw model messages, or private reasoning to audit.
 export function readReply(text, call, expectTool, key, mock = false) {
-  const r = parse(text, key);
+  const r = parse(text, key, "provider_json");
   check(
     r?.model === (mock ? "mock-only" : model) &&
       identifier(r.id) &&
       !Object.hasOwn(r, "error"),
+    "provider_envelope",
   );
   call.model = r.model;
   call.id = r.id;
@@ -144,39 +228,42 @@ export function readReply(text, call, expectTool, key, mock = false) {
     const value = r.usage?.[k];
     if (Number.isSafeInteger(value) && value >= 0) call.usage[k] = value;
   }
-  check(Array.isArray(r.choices) && r.choices.length === 1);
+  check(Array.isArray(r.choices) && r.choices.length === 1, "choices");
   const choice = r.choices[0];
   const message = choice?.message;
+  check(message?.role === "assistant", "message_shape");
   check(
-    message?.role === "assistant" &&
-      !message.server_tool_calls?.length &&
-      !message.function_call,
+    !message.server_tool_calls?.length && !message.function_call,
+    "unexpected_tool",
   );
   if (!expectTool) {
     check(
-      choice.finish_reason === "stop" &&
-        (message.tool_calls == null ||
-          (Array.isArray(message.tool_calls) && !message.tool_calls.length)),
+      message.tool_calls == null ||
+        (Array.isArray(message.tool_calls) && !message.tool_calls.length),
+      "unexpected_tool",
     );
+    check(choice.finish_reason === "stop", "finish_reason");
     return result(message.content, key);
   }
+  check(choice.finish_reason === "tool_calls", "finish_reason");
   check(
-    choice.finish_reason === "tool_calls" &&
-      Array.isArray(message.tool_calls) &&
-      message.tool_calls.length === 1,
+    Array.isArray(message.tool_calls) && message.tool_calls.length === 1,
+    "tool_count",
   );
   const tool = message.tool_calls[0];
   check(
     tool?.type === "function" &&
       tool.function?.name === name &&
       identifier(tool.id),
+    "tool_identity",
   );
-  const args = parse(tool.function.arguments, key);
+  const args = parse(tool.function.arguments, key, "tool_arguments");
   check(
     args &&
       typeof args === "object" &&
       !Array.isArray(args) &&
       Object.keys(args).length === 0,
+    "tool_arguments",
   );
   return tool.id;
 }
