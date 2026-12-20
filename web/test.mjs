@@ -200,28 +200,70 @@ test("Codespaces restricts live POST to one explicit HTTPS origin behind a proxy
   try {
     process.env.HYDRO_ORIGIN = origin;
     const { createApp } = await import("./api.mjs?cloud-test");
-    server = createApp(null, { mode: "live" });
+    const touched = [];
+    const db = Object.assign(() => touched.push("db"), {
+      transaction: () => touched.push("reserve"),
+    });
+    server = createApp(db, {
+      mode: "live",
+      send: () => touched.push("network"),
+    });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const base = "http://127.0.0.1:" + server.address().port;
-    for (const from of [
-      undefined,
-      base,
-      origin + ".example.org",
-      origin.replace("demo", "other"),
-      origin,
-    ]) {
-      // Wrong confirmation stops before reservation or any network provider.
-      const response = await fetch(base + "/api/runs", {
+    // This isolated server has no database, credentials or external transport.
+    const post = (path, from, body) =>
+      fetch(base + path, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Forwarded-Host": new URL(origin).host,
           ...(from && { Origin: from }),
         },
-        body: JSON.stringify({ slot: 1, confirm: "mock-1" }),
+        body: JSON.stringify(body),
+      });
+    for (const [from, reason] of [
+      [undefined, "отсутствует"],
+      ["null", "равен null"],
+      [base, "локальный"],
+      ["http://localhost:3000", "локальный"],
+      [origin + ".example.org", "не совпадает"],
+      [origin.replace("demo", "other"), "не совпадает"],
+      [origin, null],
+    ]) {
+      const probe = await post("/api/origin-check", from, {
+        pageOrigin: origin,
+      });
+      assert.equal(probe.status, reason ? 403 : 200);
+      const report = await probe.json();
+      if (reason) {
+        assert.ok(report.error.includes(reason));
+        assert.doesNotMatch(report.error, /https?:|github\.dev|localhost/);
+      } else assert.deepEqual(report, { ok: true });
+      // Wrong confirmation stops before reservation even for the allowed origin.
+      const response = await post("/api/runs", from, {
+        slot: 1,
+        confirm: "mock-1",
       });
       assert.equal(response.status, from === origin ? 409 : 403);
     }
+    const otherTab = await post("/api/origin-check", origin, {
+      pageOrigin: base,
+    });
+    assert.equal(otherTab.status, 403);
+    assert.match((await otherTab.json()).error, /Адрес вкладки/);
+    assert.equal(
+      (await post("/api/origin-check", origin, { slot: 1 })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await post("/api/origin-check", origin, {
+          pageOrigin: "a".repeat(1025),
+        })
+      ).status,
+      413,
+    );
+    assert.deepEqual(touched, []);
   } finally {
     server?.close();
     if (previous === undefined) delete process.env.HYDRO_ORIGIN;

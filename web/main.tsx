@@ -53,6 +53,8 @@ function Experiment({
     [page, setPage] = useState(1),
     [total, setTotal] = useState(0);
   const [curve, setCurve] = useState(localCurve);
+  const [codespaces, setCodespaces] = useState(false);
+  const [originStatus, setOriginStatus] = useState("");
   const [mode, setMode] = useState<Mode>("off");
   const [runs, setRuns] = useState<Run[]>([]),
     [slot, setSlot] = useState(0);
@@ -120,6 +122,7 @@ function Experiment({
         );
         setItems(data.items);
         setTotal(data.total);
+        setCodespaces(data.codespaces === true);
         setMode(data.mode);
         setRuns(data.runs);
         setCurve(data.convergence);
@@ -162,6 +165,30 @@ function Experiment({
   const source = run?.mode === "mock" ? "Заглушка" : "DeepSeek";
   const active = runs.filter((r) => r.mode === mode);
   const completed = active.filter((r) => r.status !== "pending");
+  async function checkPage() {
+    if (lock.current) return false;
+    lock.current = true;
+    wait(true);
+    msg("");
+    setOriginStatus("");
+    try {
+      const data = await request("/origin-check", {
+        pageOrigin: location.origin,
+      });
+      if (data.ok !== true) throw Error("Проверка не подтверждена");
+      setOriginStatus("Источник подтверждён. Проверка не расходует слот.");
+      return true;
+    } catch (e) {
+      msg(
+        (e instanceof Error ? e.message : "Проверка недоступна") +
+          ". Запуск не отправлен.",
+      );
+      return false;
+    } finally {
+      wait(false);
+      lock.current = false;
+    }
+  }
   async function launch(slot: number) {
     if (
       step ||
@@ -170,6 +197,7 @@ function Experiment({
       active.some((r) => r.slot === slot)
     )
       return;
+    if (codespaces && !(await checkPage())) return;
     if (
       !window.confirm(
         (mode === "live" ? "Платный запрос DeepSeek" : "Тест заглушки") +
@@ -184,6 +212,7 @@ function Experiment({
     lock.current = true;
     wait(true);
     msg("");
+    setOriginStatus("");
     let warning = "";
     try {
       const data = await request("/runs", {
@@ -410,6 +439,18 @@ function Experiment({
                       : "Каждое подтверждение запускает один запрос."}{" "}
                     Ошибка или прерывание не освобождает слот.
                   </p>
+                  {codespaces && (
+                    <div>
+                      <button
+                        className="link"
+                        disabled={busy}
+                        onClick={checkPage}
+                      >
+                        Проверить источник без запуска
+                      </button>
+                      <small role="status">{originStatus}</small>
+                    </div>
+                  )}
                   {Array.from({ length: 9 }, (_, i) => {
                     const slot = i + 1,
                       r = active.find((x) => x.slot === slot);

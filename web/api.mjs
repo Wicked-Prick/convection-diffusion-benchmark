@@ -23,21 +23,12 @@ if (
 )
   throw Error("Invalid Codespaces origin");
 
-async function input(req, shapes) {
+async function readJson(req) {
   if (
     req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !==
     "application/json"
   )
     throw new InputError(415, "Требуется JSON");
-  if (
-    cloud
-      ? req.headers.origin !== cloud
-      : req.headers.origin &&
-        !["https://" + req.headers.host, "http://" + req.headers.host].includes(
-          req.headers.origin,
-        )
-  )
-    throw new InputError(403, "Другой источник запроса");
   const chunks = [];
   let size = 0;
   for await (const part of req) {
@@ -51,6 +42,37 @@ async function input(req, shapes) {
   } catch {}
   if (!data || typeof data !== "object" || Array.isArray(data))
     throw new InputError(400, "Проверьте поля запроса");
+  return data;
+}
+
+// Only the actual Origin is authoritative, never the body or proxy headers.
+function checkOrigin(req) {
+  if (
+    cloud
+      ? req.headers.origin !== cloud
+      : req.headers.origin &&
+        !["https://" + req.headers.host, "http://" + req.headers.host].includes(
+          req.headers.origin,
+        )
+  ) {
+    const origin = req.headers.origin;
+    const reason = !origin
+      ? "Origin отсутствует"
+      : origin === "null"
+        ? "Origin равен null"
+        : /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)
+          ? "сервер получил локальный Origin"
+          : "Origin не совпадает";
+    throw new InputError(
+      403,
+      cloud ? "Другой источник запроса · " + reason : "Другой источник запроса",
+    );
+  }
+}
+
+async function input(req, shapes) {
+  checkOrigin(req);
+  const data = await readJson(req);
   // Missing case_id retains the original §3.2 HTTP contract.
   const { case_id = TRANSPORT, ...fields } = data;
   if (typeof case_id !== "string" || !Object.hasOwn(shapes, case_id))
@@ -90,6 +112,18 @@ export function createApp(db, provider = { mode: "off" }) {
           url.searchParams.getAll("case_id").length !== 1)
       )
         throw new InputError(400, "Проверьте тип задачи");
+      if (cloud && req.method === "POST" && path === "/api/origin-check") {
+        // The page hint only distinguishes a wrong tab from a header mismatch.
+        // No database work or transport is reachable on this route.
+        const data = await readJson(req);
+        if (data.pageOrigin !== cloud)
+          throw new InputError(
+            403,
+            "Адрес вкладки отличается от настроенного. Откройте приватный порт 3000 через Ports → Open in Browser",
+          );
+        checkOrigin(req);
+        return send({ ok: true });
+      }
       if (req.method === "POST" && path === "/api") {
         const { n, dt, t, case_id } = await input(req, {
           [TRANSPORT]: ["n", "dt", "t"],
@@ -168,6 +202,7 @@ export function createApp(db, provider = { mode: "off" }) {
           items,
           case_id,
           convergence: case_id === STEP ? [] : convergence,
+          codespaces: Boolean(cloud),
           mode: case_id === STEP ? "off" : provider.mode,
           runs,
         });
