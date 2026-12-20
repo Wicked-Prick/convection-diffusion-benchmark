@@ -1,3 +1,4 @@
+import { attempt } from "./series.mjs";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { save } from "./db.mjs";
@@ -48,7 +49,7 @@ async function input(req, keys) {
     throw new InputError(400, "Проверьте поля запроса");
   return data;
 }
-export function createApp(db) {
+export function createApp(db, provider = { mode: "off" }) {
   return createServer(async (req, res) => {
     const send = (
       data,
@@ -72,6 +73,33 @@ export function createApp(db) {
         const id = await save(db, n, dt, t);
         return send({ id }, 201);
       }
+      if (req.method === "POST" && path === "/api/runs") {
+        const { slot, confirm } = await input(req, ["slot", "confirm"]);
+        if (!Number.isInteger(slot) || slot < 1 || slot > 9)
+          throw new InputError(400, "Недопустимый слот");
+        if (provider.mode === "off")
+          throw new InputError(403, "Запуск отключён");
+        if (
+          provider.mode === "live" &&
+          (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(
+            req.headers.host,
+          ) ||
+            req.headers.origin !== "http://" + req.headers.host)
+        )
+          throw new InputError(
+            403,
+            "Для платного запуска откройте локальный стенд",
+          );
+        if (confirm !== provider.mode + "-" + slot)
+          throw new InputError(409, "Подтвердите текущий режим и слот");
+        const result = await attempt(db, provider, slot);
+        if (!result)
+          throw new InputError(
+            409,
+            "Слот уже зарезервирован. Обновите список.",
+          );
+        return send(result, 201);
+      }
       if (req.method !== "GET") return send({}, 405);
       if (path === "/api/health") {
         await db.raw("select 1");
@@ -90,7 +118,15 @@ export function createApp(db) {
             .offset((page - 1) * pageSize),
           db("experiments").count("* as total").first(),
           db("runs")
-            .select("experiment", "status", "ms", "slot")
+            .select(
+              "experiment",
+              "status",
+              "ms",
+              "slot",
+              "mode",
+              "created",
+              "http",
+            )
             .orderBy("slot"),
         ]);
         return send({
@@ -99,6 +135,7 @@ export function createApp(db) {
           total: Number(count.total),
           items,
           convergence,
+          mode: provider.mode,
           runs,
         });
       }

@@ -1,27 +1,30 @@
 import { errors } from "./solver.ts";
-export function validate(raw, reference) {
-  const data = JSON.parse(raw),
-    choice = data.choices[0];
-  if (choice.finish_reason !== "stop") throw Error("incomplete");
-  const body = JSON.parse(choice.message.content),
-    a = body.values;
+export function parseField(raw) {
+  const data = JSON.parse(raw);
+  if (!Array.isArray(data?.choices) || data.choices.length !== 1)
+    throw Error("choices");
+  const choice = data.choices[0];
+  if (choice?.finish_reason !== "stop") throw Error("incomplete");
+  const text = choice.message?.content;
+  // Reject duplicate keys as well as prose and nested objects.
   if (
-    Object.keys(body).length !== 1 ||
-    !Array.isArray(a) ||
-    a.length !== 64 ||
-    !a.every(Number.isFinite)
+    typeof text !== "string" ||
+    !/^\s*\{\s*"values"\s*:\s*\[[^\[\]]*\]\s*\}\s*$/u.test(text)
   )
     throw Error("format");
-  const fvm = errors(a, reference.field),
-    exact = errors(a, reference.exact);
+  const { values } = JSON.parse(text);
+  if (
+    !Array.isArray(values) ||
+    values.length !== 64 ||
+    !values.every(Number.isFinite)
+  )
+    throw Error("field");
+  return values;
+}
+export function validate(raw, reference) {
+  const field = parseField(raw);
+  const fvm = errors(field, reference.field),
+    exact = errors(field, reference.exact);
   if (!Number.isFinite(fvm.rmse + exact.rmse)) throw Error("overflow");
-  return {
-    field: a,
-    fvm,
-    exact,
-    model: data.model,
-    usage: data.usage,
-    fingerprint: data.system_fingerprint,
-    finish: choice.finish_reason,
-  };
+  return { field, fvm, exact };
 }

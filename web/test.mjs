@@ -52,3 +52,57 @@ test("one-step residual, diagonal dominance and conservative internal fluxes", (
     }
   }
 });
+import { serializeRequest } from "./prompt.mjs";
+import { createHash } from "node:crypto";
+import { liveProvider } from "./series.mjs";
+
+test("exact serialized transport is restricted to the reviewed PDE, coordinates and output format", async () => {
+  const hashes = [
+    "5558ea1821eb2e83d4cf5d684c77de136eb6188d98f870350e8baf9a08215016",
+    "0bc3fe5d12850b9b7e03676f7b4539f02f90c922fcd7ea1dbea037838a30e7de",
+    "f48dc5d4941880d397e6e736b09a1a6dd3d37399e8dd4cb5baee9470f72ea4ff",
+  ];
+  for (let slot = 1; slot <= 9; slot++) {
+    const ref = solve(8, 0.005, [0.05, 0.1, 0.25][Math.floor((slot - 1) / 3)]);
+    const spy = liveProvider(
+      "never-in-body",
+      async (url, { body, redirect }) => {
+        assert.equal(url, "https://api.deepseek.com/chat/completions");
+        assert.equal(redirect, "error");
+        assert.doesNotMatch(
+          body,
+          /never-in-body|CORPUS_MARKER|exact|reference|rmse|history|field|A_csr|x\*x-y\*y-t|x²−y²−t/i,
+        );
+        for (const a of [ref.field, ref.exact, ref.history])
+          assert.ok(!body.includes(JSON.stringify(a)));
+        assert.equal(
+          createHash("sha256").update(body).digest("hex"),
+          hashes[Math.floor((slot - 1) / 3)],
+        );
+      },
+    );
+    await spy.send(serializeRequest(slot, { ...ref, source: "CORPUS_MARKER" }));
+  }
+  for (const slot of [0, 10, 1.1, "2", null, {}])
+    assert.throws(() => serializeRequest(slot));
+});
+test("reject malformed fields, overflow and duplicated values; score both references", () => {
+  const ref = solve(8, 0.005, 0.25);
+  const raw = (content) =>
+    JSON.stringify({
+      choices: [{ finish_reason: "stop", message: { content } }],
+    });
+  const a = JSON.stringify(ref.exact);
+  for (const content of [
+    '{"values":' + a + ',"values":' + a + "}",
+    ...[
+      [...ref.exact, 1],
+      ref.exact.slice(1),
+      ...["0", true, null, 1e308].map((x) => Array(64).fill(x)),
+    ].map((values) => JSON.stringify({ values })),
+  ])
+    assert.throws(() => validate(raw(content), ref));
+  const result = validate(raw(JSON.stringify({ values: ref.exact })), ref);
+  assert.deepEqual(result.exact, { rmse: 0, max: 0 });
+  assert.deepEqual(result.fvm, { rmse: ref.rmse, max: ref.max });
+});

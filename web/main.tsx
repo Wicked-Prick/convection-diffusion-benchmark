@@ -2,13 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Field, Plot, fmt } from "./charts";
 import { solve } from "./solver";
-import { local, request, type Item, type Run, type View } from "./client";
+import {
+  local,
+  request,
+  type Mode,
+  type Item,
+  type Run,
+  type View,
+} from "./client";
 import "./style.css";
 
 const grids = [8, 16, 32, 64];
 const preview = solve(16, 0.005, 0.25);
 const localCurve = local ? grids.map((n) => solve(n, 0.005, 0.25).rmse) : [];
 const pageSize = 10;
+const time = (slot: number) => [0.05, 0.1, 0.25][Math.floor((slot - 1) / 3)];
 function App() {
   const [n, setN] = useState(preview.n),
     [dt, setDt] = useState(preview.dt),
@@ -18,6 +26,7 @@ function App() {
     [page, setPage] = useState(1),
     [total, setTotal] = useState(0);
   const [curve, setCurve] = useState(localCurve);
+  const [mode, setMode] = useState<Mode>("off");
   const [runs, setRuns] = useState<Run[]>([]),
     [slot, setSlot] = useState(0);
   const [message, msg] = useState(""),
@@ -68,6 +77,7 @@ function App() {
         const data = await request("?page=" + targetPage);
         setItems(data.items);
         setTotal(data.total);
+        setMode(data.mode);
         setRuns(data.runs);
         setCurve(data.convergence.map((v: { rmse: number }) => v.rmse));
         id ??= data.items[0]?.id;
@@ -95,6 +105,42 @@ function App() {
   const s = view.result;
   const run = view.runs.find((r) => r.slot === slot);
   const model = run?.result;
+  const source = run?.mode === "mock" ? "Заглушка" : "DeepSeek";
+  const active = runs.filter((r) => r.mode === mode);
+  const completed = active.filter((r) => r.status !== "pending");
+  async function launch(slot: number) {
+    if (lock.current || mode === "off" || active.some((r) => r.slot === slot))
+      return;
+    if (
+      !window.confirm(
+        (mode === "live" ? "Платный запрос DeepSeek" : "Тест заглушки") +
+          " · слот " +
+          slot +
+          " · t = " +
+          time(slot) +
+          ". Слот останется занятым даже при ошибке. Запустить?",
+      )
+    )
+      return;
+    lock.current = true;
+    wait(true);
+    msg("");
+    let warning = "";
+    try {
+      const data = await request("/runs", { slot, confirm: mode + "-" + slot });
+      if (data.status !== "valid")
+        warning = "Слот " + slot + " · " + data.status + ". Повтор отключён.";
+    } catch (e) {
+      warning =
+        (e instanceof Error ? e.message : "Не удалось получить статус") +
+        ". Сверьте историю перед продолжением.";
+    } finally {
+      lock.current = false;
+      wait(false);
+    }
+    await load(undefined, false, 0, 1, true);
+    if (warning) msg(warning);
+  }
   const second = model?.field || s.exact;
   const err = s.field.map((v, i) => Math.abs(v - second[i]));
   const limit = Math.max(...s.field.map(Math.abs), ...second.map(Math.abs));
@@ -222,20 +268,91 @@ function App() {
       )}
       {tab === "series" && (
         <article>
-          <h2>DeepSeek Flash</h2>
-          <p>
-            {local
-              ? "Откройте серверную версию."
-              : "Сохранено попыток " + runs.length + " из 9"}
-          </p>
-          {runs.map((r) => (
-            <button
-              key={r.slot}
-              onClick={() => load(r.experiment, false, r.slot)}
-            >
-              № {r.slot} · {r.status}
-            </button>
-          ))}
+          <div className="bar">
+            <h2>
+              {mode === "mock"
+                ? "Заглушка · без обращения к DeepSeek"
+                : mode === "live"
+                  ? "DeepSeek Flash · платные запросы"
+                  : "Запуск отключён"}
+            </h2>
+            {!local && (
+              <button
+                disabled={busy}
+                className="link"
+                onClick={() => load(undefined, false, 0, 1, true)}
+              >
+                Обновить
+              </button>
+            )}
+          </div>
+          {local ? (
+            <p>Для проведения опытов откройте серверную версию.</p>
+          ) : (
+            <>
+              {mode !== "off" && (
+                <>
+                  <p>
+                    8 × 8 · по три повтора. Занято {active.length} из 9. Формат
+                    корректен у{" "}
+                    {completed.filter((r) => r.status === "valid").length} из{" "}
+                    {completed.length} завершённых попыток.
+                  </p>
+                  <p>
+                    {mode === "mock"
+                      ? "Тестовые нули проверяют передачу массива. Слоты реальной серии сохраняются свободными."
+                      : "Каждое подтверждение запускает один запрос."}{" "}
+                    Ошибка или прерывание не освобождает слот.
+                  </p>
+                  {Array.from({ length: 9 }, (_, i) => {
+                    const slot = i + 1,
+                      r = active.find((x) => x.slot === slot);
+                    return (
+                      <button
+                        className="row"
+                        key={slot}
+                        disabled={busy}
+                        onClick={() =>
+                          r ? load(r.experiment, false, r.slot) : launch(slot)
+                        }
+                      >
+                        <strong>
+                          Слот {slot} · t = {time(slot)}
+                        </strong>
+                        <span>
+                          {r
+                            ? r.status +
+                              (r.http ? " · HTTP " + r.http : "") +
+                              (r.ms !== null ? " · " + r.ms + " мс" : "")
+                            : "Свободен"}
+                        </span>
+                        <b>
+                          {r
+                            ? "Открыть →"
+                            : mode === "mock"
+                              ? "Запустить тест"
+                              : "Платный запуск"}
+                        </b>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+              {runs
+                .filter((r) => r.mode !== mode)
+                .map((r) => (
+                  <button
+                    className="link"
+                    disabled={busy}
+                    key={r.mode + r.slot}
+                    onClick={() => load(r.experiment, false, r.slot)}
+                  >
+                    {r.mode === "mock" ? "Заглушка" : "DeepSeek"} № {r.slot} ·{" "}
+                    {r.status}
+                  </button>
+                ))}
+            </>
+          )}
         </article>
       )}
       {tab === "calc" && (
@@ -315,23 +432,34 @@ function App() {
                 <option value={0}>Точное решение</option>
                 {view.runs.map((r) => (
                   <option key={r.slot} value={r.slot}>
-                    DeepSeek № {r.slot} · {r.status}
+                    {" "}
+                    {r.mode === "mock" ? "Заглушка" : "DeepSeek"} № {r.slot} ·{" "}
+                    {r.status}
                   </option>
                 ))}
               </select>
             </label>
           )}
+          {run && (
+            <p>
+              {source} · {run.status} ·{" "}
+              {new Date(run.created).toLocaleString("ru")}{" "}
+              {run.http && " · HTTP " + run.http}{" "}
+              {run.ms !== null && " · " + run.ms + " мс"}
+              {!model && " · Проверенного массива нет, показана аналитика."}
+            </p>
+          )}
           {model && (
             <p>
-              RMSE и максимум относительно МКО　{fmt(model.fvm.rmse)} /{" "}
-              {fmt(model.fvm.max)} · относительно аналитики　
+              {source} · RMSE и максимум относительно МКО　{fmt(model.fvm.rmse)}{" "}
+              / {fmt(model.fvm.max)} · относительно аналитики　
               {fmt(model.exact.rmse)} / {fmt(model.exact.max)}
             </p>
           )}
           <div className="fields">
             <Field title="Численное поле" a={s.field} limit={limit} />
             <Field
-              title={model ? "DeepSeek" : "Точное решение"}
+              title={model ? source : "Точное решение"}
               a={second}
               limit={limit}
             />
@@ -347,7 +475,7 @@ function App() {
               title={"Сечение при y = " + fmt(0.5 + 0.5 / s.n)}
               labels={section(s.field).map((_, i) => fmt((i + 0.5) / s.n))}
               lines={[
-                [model ? "DeepSeek" : "Аналитика", section(second)],
+                [model ? source : "Аналитика", section(second)],
                 ["МКО", section(s.field)],
               ]}
             />

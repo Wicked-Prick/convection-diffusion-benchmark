@@ -1,0 +1,9 @@
+services:
+  web:
+    environment:
+      DEEPSEEK_MODE: live
+      DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek
+    secrets: [deepseek]
+secrets:
+  deepseek:
+    environment: DEEPSEEK_API_KEY

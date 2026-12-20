@@ -7,11 +7,15 @@ export type Item = {
   dt: number;
   created: string;
 };
+export type Mode = "off" | "mock" | "live";
 export type Run = {
+  mode: "mock" | "live";
+  http: number | null;
+  created: string;
   slot: number;
   status: string;
   experiment: number;
-  ms: number;
+  ms: number | null;
   result?: { field: number[]; exact: Metrics; fvm: Metrics };
 };
 export type View = {
