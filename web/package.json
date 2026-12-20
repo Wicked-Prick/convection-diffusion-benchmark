@@ -2,6 +2,7 @@
   "name": "web",
   "version": "1.0.0",
   "scripts": {
+    "demo": "tsc --noEmit && vite build --mode demo --outDir demo-dist",
     "test": "node --test test.mjs",
     "start": "node server.mjs",
     "build": "tsc --noEmit && vite build"

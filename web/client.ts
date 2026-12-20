@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import type { CaseId } from "./cases";
 import type { solveStep } from "./step";
 import type { solve } from "./solver";
@@ -27,8 +28,10 @@ export type View = {
   result: ReturnType<typeof solve> | ReturnType<typeof solveStep>;
   runs: Run[];
 };
-export const local = location.protocol === "file:";
+export const local =
+  import.meta.env.MODE === "demo" || location.protocol === "file:";
 export async function request(path: string, body?: object) {
+  if (local) throw Error("Демо работает без API");
   const r = await fetch(
     "/api" + path,
     body

@@ -94,16 +94,23 @@ export function Plot({
   lines,
   labels,
   report,
+  positions,
 }: {
   title: string;
   lines: [string, number[]][];
   labels: string[];
+  positions?: number[];
   report?: { id: string; csv: string };
 }) {
   const all = lines.flatMap((l) => l[1]),
     min = report ? 0 : Math.min(...all),
     max = Math.max(...all);
-  const x = (i: number) => 86 + (338 * i) / Math.max(1, labels.length - 1);
+  const x = (i: number) =>
+    86 +
+    338 *
+      (positions
+        ? (positions[i] - positions[0]) / (positions.at(-1)! - positions[0])
+        : i / Math.max(1, labels.length - 1));
   return (
     <article>
       {!report && <h3>{title}</h3>}

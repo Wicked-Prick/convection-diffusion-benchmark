@@ -1,3 +1,4 @@
+import { Study } from "./Study";
 import { STEP, TRANSPORT, stepGrids, type CaseId } from "./cases";
 import { solveStep } from "./step";
 import { StepPlan, StepProfile } from "./StepView";
@@ -247,7 +248,7 @@ function Experiment({
           </svg>
           Лаборатория переноса
         </b>
-        <span>{local ? "Локальная история" : "PostgreSQL 15"}</span>
+        <span>{local ? "Численное демо · локальная история" : "PostgreSQL 15"}</span>
       </header>
       <label className="case-select">
         Задача
@@ -296,7 +297,7 @@ function Experiment({
         {[
           ["calc", "Расчёт"],
           ["history", "История · " + total],
-          ["series", "DeepSeek"],
+          local ? ["study", "Опыт"] : ["series", "DeepSeek"],
         ].map(([key, title]) => (
           <button
             key={key}
@@ -314,6 +315,7 @@ function Experiment({
         ))}
       </nav>
       {message && <p role="alert">{message}</p>}
+      {tab === "study" && local && <Study step={step} />}
       {tab === "history" && (
         <article>
           <div className="bar">

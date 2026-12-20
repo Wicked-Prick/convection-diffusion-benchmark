@@ -192,3 +192,34 @@ test("step preview has only a reviewed problem and the actual cell-centre axes",
   }
   assert.throws(() => stepPlan({ n: 10 }));
 });
+
+import { fronts, times } from "./experiments.ts";
+test("90–10 width uses interpolated crossings along X–X", () => {
+  const rows = fronts();
+  assert.ok(Math.abs(rows[0].width_x - 317 / 750) < 1e-14);
+  for (const [i, r] of rows.entries()) {
+    const { section } = solveStep(r.n);
+    for (const [x, level] of [
+      [r.x90, 90],
+      [r.x10, 10],
+    ]) {
+      const j = Math.floor(x * r.n - 0.5);
+      const u = section[j].numerical,
+        v = section[j + 1].numerical;
+      assert.ok(Math.abs(u + (v - u) * (x * r.n - 0.5 - j) - level) < 1e-11);
+    }
+    assert.ok(Math.abs(r.x10 + r.x90 - 1) < 1e-13);
+    if (i)
+      assert.ok(
+        rows[i - 1].width_x > r.width_x &&
+          rows[i - 1].section_max < r.section_max,
+      );
+  }
+});
+test("three checkpoints match a continuous 50-step solve", () => {
+  const { history } = solve(8, 0.005, 0.25);
+  assert.deepEqual(
+    times().map(({ rmse, max, t }) => ({ time: t, rmse, max })),
+    [9, 19, 49].map((i) => history[i]),
+  );
+});
