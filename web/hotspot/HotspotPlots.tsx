@@ -295,16 +295,22 @@ function Profile(props: Props) {
     ...d.profile,
     ...series.flatMap((s) => ids.map((i) => s.values![i])),
   ];
-  const lower = Math.min(0, ...plotted),
-    upper = Math.max(...plotted);
+  // Every finite JSON number is accepted. Scale before subtracting extremes
+  // so even opposite signs near Number.MAX_VALUE cannot break the SVG axis.
+  const magnitude = Math.max(...plotted.map(Math.abs));
+  const exponent = magnitude >= 100 ? Math.floor(Math.log10(magnitude)) : 0;
+  const scale = 10 ** exponent;
+  const lower = Math.min(0, ...plotted) / scale,
+    upper = Math.max(...plotted) / scale;
   const step = Math.ceil((upper - lower) * 2) / 10;
   const lo = Math.floor(lower / step) * step;
   const count = Math.ceil((upper - lo) / step);
   const bottom = 310,
     id = "hotspot-profile",
     height = 398 + series.length * 28;
-  const py = (v: number) =>
+  const axisY = (v: number) =>
     bottom - ((bottom - top) * (v - lo)) / (count * step);
+  const py = (v: number) => axisY(v / scale);
   return (
     <article data-testid={id + "-card"} aria-label="Сечение и его выгрузка">
       <svg
@@ -317,6 +323,14 @@ function Profile(props: Props) {
       >
         <rect width="408" height={height} fill="white" />
         <Heading data={d} title="Сечение при y = 0,5" />
+        {exponent > 0 && (
+          <text x="404" y="67" textAnchor="end">
+            φ / 10
+            <tspan dy="-5" fontSize="11">
+              {exponent}
+            </tspan>
+          </text>
+        )}
         <text x="5" y={top + 5} fontSize="18" fontStyle="italic">
           φ
         </text>
@@ -324,8 +338,8 @@ function Profile(props: Props) {
           const value = lo + i * step;
           return (
             <g key={i}>
-              <path d={`M${left} ${py(value)}h${width}`} stroke="#cddce3" />
-              <text x={left - 9} y={py(value) + 5} textAnchor="end">
+              <path d={`M${left} ${axisY(value)}h${width}`} stroke="#cddce3" />
+              <text x={left - 9} y={axisY(value) + 5} textAnchor="end">
                 {fmt(value)}
               </text>
             </g>

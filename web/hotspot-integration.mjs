@@ -7,7 +7,7 @@ import test from "node:test";
 import { connect, migrate } from "./db.mjs";
 import { createApp } from "./api.mjs";
 import { reference } from "./hotspot/reference.mjs";
-import { attemptHotspot } from "./hotspot/runs.mjs";
+import { attemptHotspot, exportValues } from "./hotspot/runs.mjs";
 async function isolated(run) {
   assert.equal(process.env.HYDRO_HOTSPOT, "1");
   assert.equal(process.env.DEEPSEEK_MODE, "mock");
@@ -38,7 +38,7 @@ test("hotspot: same-site action tickets, durable audit, independent atomic slots
         const r = JSON.parse(body);
         bodies.push(r);
         const kind = r.tools || r.messages.length > 2 ? "assisted" : "direct";
-        const row = await db("hotspot_runs")
+        const row = await db("hotspot_values_runs")
           .where({ kind, mode: "live" })
           .first();
         audit.push([
@@ -63,11 +63,6 @@ test("hotspot: same-site action tickets, durable audit, independent atomic slots
                   r.messages.length > 2
                     ? JSON.parse(r.messages[3].content).values
                     : Array(16).fill(0.17),
-                method_summary: {
-                  approach: "other",
-                  formula_or_scheme: "offline fixture",
-                  check: "format checked",
-                },
               }),
             };
         return Response.json({
@@ -120,14 +115,61 @@ test("hotspot: same-site action tickets, durable audit, independent atomic slots
           "x-hydro-csrf": (await r.json()).token,
         };
       }
-      const direct = "/hotspot/direct",
-        assisted = "/hotspot/assisted";
+      const direct = "/hotspot/values-v2/direct",
+        assisted = "/hotspot/values-v2/assisted";
       const fields = (path, mode = "live") => ({
-        case_id: data.case_id,
-        confirm: mode + "-" + data.case_id + "-" + path.split("/")[2],
+        confirm:
+          mode + "-" + data.case_id + "-values-v2-" + path.split("/").at(-1),
       });
       const launch = async (path, extra = {}) =>
         post(path, { ...fields(path), ...extra }, await ticket(path));
+      // Seed both historical reservations as closed, in the same mode. Never copy them into v2.
+      const legacy = ["direct", "assisted"].map((kind) => ({
+        kind,
+        mode: "live",
+        status: "invalid",
+        request: { legacy: true },
+        calls: JSON.stringify([{ step: 1, status: "invalid", http: 200 }]),
+        reference_sha256: "0".repeat(64),
+      }));
+      await db("hotspot_runs").insert(legacy);
+      const previous = await db("hotspot_runs").orderBy("kind");
+      await migrate(db);
+      assert.equal((await get("/hotspot")).protocol, "values-v2");
+      assert.equal((await get("/hotspot")).archive.length, 2);
+      for (const { kind } of legacy) {
+        const old = "/hotspot/" + kind;
+        const archived = await get(old);
+        assert.deepEqual(archived.request, { legacy: true });
+        assert.equal(archived.protocol, undefined);
+        assert.equal(
+          (await post("/session", { pageOrigin: page, action: "/api" + old }))
+            .status,
+          403,
+        );
+        assert.equal(
+          (
+            await post(
+              old,
+              { case_id: data.case_id, confirm: "live-hotspot-v1-" + kind },
+              await ticket(direct),
+            )
+          ).status,
+          403,
+        );
+        assert.equal(
+          (await fetch(base + "/hotspot/values-v2/" + kind)).status,
+          404,
+        );
+      }
+      assert.equal(
+        (await launch(direct, { case_id: data.case_id })).status,
+        400,
+      );
+      assert.equal(
+        (await launch(direct, { confirm: "live-hotspot-v1-direct" })).status,
+        409,
+      );
       assert.equal((await get("")).mode, "off");
       assert.deepEqual((await get("/hotspot")).runs, []);
       assert.equal((await post(direct, fields(direct))).status, 403);
@@ -202,6 +244,35 @@ test("hotspot: same-site action tickets, durable audit, independent atomic slots
       const result = await get(assisted),
         solo = await get(direct);
       assert.equal(result.metrics.max, 0);
+      for (const r of [solo, result]) {
+        assert.equal(r.protocol, "values-v2");
+        assert.equal(r.case_id, data.case_id);
+        assert.equal(r.reference_matches, true);
+        assert.deepEqual(r.points, data.points);
+        assert.deepEqual(Object.keys(r.result), ["values"]);
+        assert.equal(r.comparison.length, 16);
+        for (const [i, [x, y]] of data.points.entries()) {
+          assert.deepEqual(r.comparison[i], {
+            point: i + 1,
+            x,
+            y,
+            numerical: data.values[i],
+            model_value: r.result.values[i],
+            absolute_error: Math.abs(r.result.values[i] - data.values[i]),
+          });
+        }
+        const stale = exportValues(
+          { ...r, reference_sha256: "f".repeat(64) },
+          data,
+        );
+        assert.equal(stale.reference_matches, false);
+        assert.equal(stale.comparison, null);
+      }
+      assert.equal(
+        (await fetch(base + direct)).headers.get("content-disposition"),
+        'attachment; filename="hotspot-v1-values-v2-live-direct.json"',
+      );
+      assert.deepEqual(await db("hotspot_runs").orderBy("kind"), previous);
       assert.equal(result.calls.length, 2);
       assert.ok(
         result.tool_called && !solo.tool_called && solo.metrics.rmse > 0,
@@ -212,7 +283,7 @@ test("hotspot: same-site action tickets, durable audit, independent atomic slots
         /private-field|reasoning_content/,
       );
       assert.doesNotMatch(
-        JSON.stringify(await db("hotspot_runs").select("*")),
+        JSON.stringify(await db("hotspot_values_runs").select("*")),
         /private-field|reasoning_content/,
       );
       base = await start();
@@ -234,6 +305,9 @@ test("hotspot: same-site action tickets, durable audit, independent atomic slots
       assert.equal(mock.status, "valid");
       assert.equal(mock.metrics, null);
       assert.equal(mock.result, null);
+      assert.equal(mock.comparison, null);
+      assert.deepEqual((await get("/hotspot")).archive, []);
+      assert.equal((await fetch(base + "/hotspot/assisted")).status, 404);
       assert.equal(bodies.length, 3);
       assert.equal((await db("runs")).length, 0);
       assert.equal((await db("sample_runs")).length, 0);
@@ -310,10 +384,10 @@ test("hotspot: PostgreSQL retains only the failure category and keeps legacy slo
       (await attemptHotspot(db, fake, "direct", values)).status,
       "invalid",
     );
-    for (const kind of ["direct", "assisted"])
-      assert.equal(await attemptHotspot(db, fake, kind, values), null);
+    assert.equal(await attemptHotspot(db, fake, "direct", values), null);
     assert.equal(count, 1);
-    const [old, current] = await rows();
+    const [old] = await rows();
+    const [current] = await db("hotspot_values_runs");
     assert.deepEqual(old, before);
     assert.equal(current.calls[0].validation_error, "values_count");
     assert.equal(current.result, null);

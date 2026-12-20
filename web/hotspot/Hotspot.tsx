@@ -3,6 +3,7 @@ import { HotspotPlots, type HotspotData } from "./HotspotPlots";
 import { standalone, request, type Mode } from "../client";
 
 const arms = ["direct", "assisted"] as const;
+const supported = "values-v2";
 type Arm = (typeof arms)[number];
 type Attempt = {
   kind: Arm;
@@ -16,10 +17,11 @@ type Attempt = {
     http: number | null;
     ms: number | null;
     usage: { total_tokens?: number };
+    validation_error?: string;
   }[];
   result: null | {
     values: number[];
-    method_summary: {
+    method_summary?: {
       approach: string;
       formula_or_scheme: string;
       check: string;
@@ -29,6 +31,8 @@ type Attempt = {
 };
 type Page = {
   mode: Mode;
+  protocol?: string;
+  archive?: Attempt[];
   data: HotspotData & {
     peakX: number;
     peakY: number;
@@ -60,6 +64,28 @@ const statuses: Record<string, string> = {
   http: "Ошибка HTTP",
   network: "Сбой связи",
 };
+const validation: Record<string, string> = {
+  provider_json: "Некорректный JSON от API",
+  provider_envelope: "Не подтверждены данные ответа API",
+  choices: "Ожидался один вариант ответа",
+  message_shape: "Некорректная структура сообщения",
+  finish_reason: "Неожиданное завершение этапа",
+  finish_length: "Ответ оборван по лимиту токенов",
+  answer_blank: "В ответе нет содержимого JSON",
+  unexpected_tool: "Непредусмотренный вызов инструмента",
+  tool_count: "Ожидался один вызов решателя",
+  tool_identity: "Не подтверждён вызов решателя",
+  tool_arguments: "Неверные параметры вызова решателя",
+  answer_json: "Некорректный JSON в ответе модели",
+  duplicate_key: "В ответе повторяется ключ JSON",
+  answer_keys: "Неверный набор полей ответа",
+  values_count: "Ожидалось ровно 16 значений",
+  values_type: "Ожидался массив конечных чисел",
+  summary_keys: "Неверные поля описания метода",
+  summary_approach: "Неверное обозначение метода",
+  summary_formula: "Неверный формат формулы",
+  summary_check: "Неверный формат проверки",
+};
 function saveStudy(data: Page["data"]) {
   const a = document.createElement("a");
   a.download = data.case_id + ".json";
@@ -69,27 +95,36 @@ function saveStudy(data: Page["data"]) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
-function ArmResult({ r }: { r: Attempt }) {
-  const m = r.result?.method_summary;
+function ArmResult({ r, archive = false }: { r: Attempt; archive?: boolean }) {
+  const m = archive && r.mode === "live" && r.result?.method_summary;
   return (
     <>
       <strong>{statuses[r.status] ?? "Проверьте историю"}</strong>
-      {r.mode === "mock" ? (
-        <p>Проверка заглушкой. Ответа DeepSeek нет.</p>
-      ) : (
-        <p>
-          {r.model ?? "Модель не подтверждена"} ·{" "}
-          {r.tool_called ? "Решатель вызван" : "Вызов решателя не зафиксирован"}
-        </p>
-      )}
-      {r.mode === "live" &&
-        r.calls.map((c) => (
-          <div key={c.step}>
-            Этап {c.step} · {c.http ?? statuses[c.status]} · {c.ms ?? "—"} мс ·
-            токенов {c.usage.total_tokens ?? "—"}
-          </div>
-        ))}
-      {r.metrics && (
+      <p>
+        {r.mode === "mock"
+          ? "Проверка заглушкой. Ответа DeepSeek нет."
+          : (r.model ?? "Модель не подтверждена")}
+        <br />
+        {r.calls.length === 1 ? "1 этап" : r.calls.length + " этапа"} ·{" "}
+        {r.tool_called ? "Решатель вызван" : "Вызов решателя не зафиксирован"}
+      </p>
+      {r.calls.map((c) => (
+        <div key={c.step}>
+          {r.mode === "live" && (
+            <>
+              Этап {c.step} · {c.http ?? statuses[c.status]} · {c.ms ?? "—"} мс
+              · токенов {c.usage?.total_tokens ?? "—"}
+            </>
+          )}
+          {c.validation_error && (
+            <p className="note">
+              Этап {c.step} ·{" "}
+              {validation[c.validation_error] ?? "Ошибка проверки ответа"}
+            </p>
+          )}
+        </div>
+      ))}
+      {r.mode === "live" && r.metrics && (
         <p>
           Расхождение с МКО по 16 точкам
           <br />
@@ -106,7 +141,14 @@ function ArmResult({ r }: { r: Attempt }) {
         </details>
       )}
       <p>
-        <a href={"/api/hotspot/" + r.kind} download>
+        <a
+          href={
+            archive
+              ? "/api/hotspot/" + r.kind
+              : "/api/hotspot/" + supported + "/" + r.kind
+          }
+          download
+        >
           Скачать запись JSON
         </a>
       </p>
@@ -141,7 +183,8 @@ export function Hotspot() {
       if (action !== "read") {
         if (
           !page ||
-          page.mode === "off" ||
+          page.protocol !== supported ||
+          (page.mode !== "live" && page.mode !== "mock") ||
           !checked ||
           page.runs.some((r) => r.kind === action)
         )
@@ -156,6 +199,8 @@ export function Hotspot() {
           !window.confirm(
             title[action] +
               " · " +
+              page.protocol +
+              " · " +
               page.mode +
               ". " +
               cost +
@@ -164,10 +209,13 @@ export function Hotspot() {
         )
           return;
         check(false);
-        const case_id = page.data.case_id;
         await request(
-          "/hotspot/" + action,
-          { case_id, confirm: page.mode + "-" + case_id + "-" + action },
+          "/hotspot/" + page.protocol + "/" + action,
+          {
+            confirm: [page.mode, page.data.case_id, page.protocol, action].join(
+              "-",
+            ),
+          },
           true,
         );
       }
@@ -203,7 +251,9 @@ export function Hotspot() {
         {refresh}
       </>
     );
-  const { data: d, mode, runs } = page;
+  const { data: d, mode, archive = [], protocol } = page;
+  const runs =
+    protocol === supported ? page.runs.filter((r) => r.mode === mode) : [];
   const result = (k: Arm) =>
     runs.find((r) => r.mode === "live" && r.kind === k && r.status === "valid")
       ?.result?.values;
@@ -292,6 +342,10 @@ export function Hotspot() {
         </p>
         {mode === "off" ? (
           <p>Доступен численный расчёт. Вызовы модели отключены.</p>
+        ) : protocol !== supported ? (
+          <p role="alert">
+            Сервер не подтвердил протокол values-v2. Запуск отключён.
+          </p>
         ) : (
           <>
             <strong>
@@ -318,7 +372,13 @@ export function Hotspot() {
                 const r = runs.find((row) => row.kind === kind);
                 return (
                   <section key={kind}>
-                    <h3>{title[kind]}</h3>
+                    <h3>
+                      {title[kind]} · {protocol}
+                    </h3>
+                    <p>
+                      Обязательное поле ответа — <code>values</code>. В нём
+                      ровно 16 чисел. Описание метода не требуется.
+                    </p>
                     {r ? (
                       <ArmResult r={r} />
                     ) : (
@@ -347,6 +407,26 @@ export function Hotspot() {
               })}
             </div>
           </>
+        )}
+        {mode !== "off" && (
+          <details>
+            <summary>Архив v1</summary>
+            <p>
+              Записи первой версии доступны только для просмотра и выгрузки. Они
+              не входят в графики и таблицу текущего опыта.
+            </p>
+            {archive.length === 0 && <p>В этом режиме записей пока нет.</p>}
+            <div className="charts">
+              {archive.map((r) => (
+                <section key={r.kind}>
+                  <h3>
+                    {title[r.kind]} · v1 · {r.mode}
+                  </h3>
+                  <ArmResult r={r} archive />
+                </section>
+              ))}
+            </div>
+          </details>
         )}
         {error && <p role="alert">{error}</p>}
       </article>

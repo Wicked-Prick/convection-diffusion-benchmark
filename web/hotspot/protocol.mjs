@@ -6,32 +6,6 @@ const { points, velocity, kappa, center, radius, t } = scenario;
 const count = points.length;
 const name = "read_hotspot_v1";
 const model = "deepseek-flash";
-// Prompt-only schema. The API still receives json_object for the final answer
-// and the same named, argument-free function for the first assisted turn.
-const approaches = ["analytical", "discretization", "other"];
-const answerSchema = {
-  type: "object",
-  required: ["values", "method_summary"],
-  additionalProperties: false,
-  properties: {
-    values: {
-      type: "array",
-      minItems: count,
-      maxItems: count,
-      items: { type: "number" },
-    },
-    method_summary: {
-      type: "object",
-      required: ["approach", "formula_or_scheme", "check"],
-      additionalProperties: false,
-      properties: {
-        approach: { type: "string", enum: approaches },
-        formula_or_scheme: { type: "string", minLength: 1, maxLength: 240 },
-        check: { type: "string", minLength: 1, maxLength: 180 },
-      },
-    },
-  },
-};
 
 const question = [
   "Найди поле phi(x,y,t) на единичном квадрате при t>0.",
@@ -41,11 +15,9 @@ const question = [
   "phi(x,y,0)=exp(1-1/(1-rho^2)) при rho<1, иначе 0.",
   `Вычисли phi при t=${t} в следующих точках [x,y].`,
   "points=" + JSON.stringify(points),
-  "Верни один итоговый объект JSON по схеме. Сохрани имена ключей и вложенность.",
-  JSON.stringify(answerSchema),
-  `В values помести ровно ${count} конечных чисел без кавычек в порядке points. Сохрани по возможности не менее 8 значащих цифр.`,
-  "В method_summary укажи тип подхода (approach), формулу или название метода (formula_or_scheme) и одну проверку (check).",
-  "Публичное описание в 2–3 предложениях. Строки без пробелов по краям, хода рассуждений, кода, разметки и переносов строк.",
+  'Пример формата JSON с условными числами — {"values":[-21,-22,-23,-24,-25,-26,-27,-28,-29,-30,-31,-32,-33,-34,-35,-36]}.',
+  `Для данной задачи верни один объект JSON с единственным ключом "values". Его значение — массив из ровно ${count} конечных чисел без кавычек в порядке points.`,
+  "Сохрани по возможности не менее 8 значащих цифр. Только JSON без комментариев, описания метода и разметки.",
 ].join("\n");
 
 // Only constant categories may cross into persistent audit. Neither an error
@@ -56,19 +28,17 @@ const categories = new Set([
   "choices",
   "message_shape",
   "finish_reason",
+  "finish_length",
   "unexpected_tool",
   "tool_count",
   "tool_identity",
   "tool_arguments",
   "answer_json",
+  "answer_blank",
   "duplicate_key",
   "answer_keys",
   "values_count",
   "values_type",
-  "summary_keys",
-  "summary_approach",
-  "summary_formula",
-  "summary_check",
 ]);
 
 class ValidationError extends Error {
@@ -115,7 +85,7 @@ export function hotspotRequest(kind) {
       function: {
         name,
         description:
-          "Получить сохранённые значения проверенного численного решателя в порядке points для этой задачи. Используй их в ответе и укажи источник в описании метода.",
+          "Получить сохранённые значения проверенного численного решателя в порядке points для этой задачи. Передай их в массиве values без изменения порядка и округления.",
         parameters: {
           type: "object",
           properties: {},
@@ -156,60 +126,26 @@ function identifier(s) {
   return typeof s === "string" && /^[A-Za-z0-9_.:-]{1,160}$/u.test(s);
 }
 
-function shortText(s, n) {
-  return (
-    typeof s === "string" &&
-    s.length &&
-    s.trim() === s &&
-    [...s].length <= n &&
-    !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\x60]|<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>|reasoning_content|sk-[a-z0-9]{16}/iu.test(
-      s,
-    )
-  );
-}
-
 export function checkValues(values) {
   check(Array.isArray(values), "values_type");
   check(values.length === count, "values_count");
-  check(
-    Array.from(values).every(
-      (v) => Number.isFinite(v) && Number.isFinite(v * v),
-    ),
-    "values_type",
-  );
-}
-
-function checkKeys(data, schema, category) {
-  check(
-    data &&
-      typeof data === "object" &&
-      !Array.isArray(data) &&
-      Object.keys(data).length === schema.required.length &&
-      schema.required.every((k) => Object.hasOwn(data, k)),
-    category,
-  );
+  check(Array.from(values).every(Number.isFinite), "values_type");
 }
 
 function result(text, key) {
+  if (typeof text === "string") check(text.trim().length > 0, "answer_blank");
   const r = parse(text, key, "answer_json");
-  checkKeys(r, answerSchema, "answer_keys");
+  check(
+    r &&
+      typeof r === "object" &&
+      !Array.isArray(r) &&
+      Object.hasOwn(r, "values"),
+    "answer_keys",
+  );
   checkValues(r.values);
-  const m = r.method_summary;
-  const summary = answerSchema.properties.method_summary;
-  checkKeys(m, summary, "summary_keys");
-  check(approaches.includes(m.approach), "summary_approach");
-  check(
-    shortText(
-      m.formula_or_scheme,
-      summary.properties.formula_or_scheme.maxLength,
-    ),
-    "summary_formula",
-  );
-  check(
-    shortText(m.check, summary.properties.check.maxLength),
-    "summary_check",
-  );
-  return { values: r.values, method_summary: m };
+  // Ignore ancillary fields. Never copy a provider-supplied description, ID,
+  // reference, or score into the result.
+  return { values: r.values };
 }
 
 // The call metadata is retained even for a malformed model answer. Never copy
@@ -230,6 +166,7 @@ export function readReply(text, call, expectTool, key, mock = false) {
   }
   check(Array.isArray(r.choices) && r.choices.length === 1, "choices");
   const choice = r.choices[0];
+  check(choice?.finish_reason !== "length", "finish_length");
   const message = choice?.message;
   check(message?.role === "assistant", "message_shape");
   check(
@@ -295,7 +232,10 @@ export function scoreHotspot(values, reference) {
   checkValues(values);
   checkValues(reference);
   const errors = values.map((v, i) => Math.abs(v - reference[i]));
-  const rmse = Math.hypot(...errors) / Math.sqrt(count);
-  check(Number.isFinite(rmse));
-  return { rmse, max: Math.max(...errors) };
+  // Even the unscaled norm can overflow before division by sqrt(count).
+  const max = Math.max(...errors);
+  check(Number.isFinite(max));
+  if (max === 0) return { rmse: 0, max };
+  const scaled = errors.map((e) => e / max);
+  return { rmse: max * (Math.hypot(...scaled) / Math.sqrt(count)), max };
 }

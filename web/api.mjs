@@ -1,4 +1,10 @@
-import { attemptHotspot, hotspotPage, hotspotRun } from "./hotspot/runs.mjs";
+import {
+  attemptHotspot,
+  hotspotPage,
+  hotspotRun,
+  exportValues,
+  protocol,
+} from "./hotspot/runs.mjs";
 import { reference } from "./hotspot/reference.mjs";
 import { STEP, TRANSPORT } from "./cases.ts";
 import { createProtection } from "./csrf.mjs";
@@ -165,43 +171,59 @@ export function createApp(db, provider = { mode: "off" }) {
       if (req.method === "GET" && path === "/api/hotspot") {
         const page = hotspot
           ? await hotspotPage(db, provider.mode)
-          : { mode: "off", runs: [] };
+          : { mode: "off", runs: [], archive: [], protocol };
         return send({ ...page, data: reference() });
       }
-      const arm = /^\/api\/hotspot\/(direct|assisted)$/.exec(path)?.[1];
+      // Original paths only export historical attempts. Neither an old tab nor
+      // an old confirmation can consume a values-v2 slot.
+      const archived = /^\/api\/hotspot\/(direct|assisted)$/.exec(path)?.[1];
+      const current = /^\/api\/hotspot\/values-v2\/(direct|assisted)$/.exec(
+        path,
+      )?.[1];
+      const arm = archived || current;
       if (arm) {
         if (!hotspot)
           throw new InputError(403, "Запуски третьего опыта отключены");
         if (url.search) throw new InputError(400, "Лишние параметры");
         if (req.method === "GET") {
-          const row = await hotspotRun(db, provider.mode, arm);
+          const row = await hotspotRun(
+            db,
+            provider.mode,
+            arm,
+            Boolean(archived),
+          );
           if (!row) return send({}, 404);
+          const version = archived ? "" : protocol + "-";
           res.setHeader(
             "Content-Disposition",
             'attachment; filename="hotspot-v1-' +
+              version +
               provider.mode +
               "-" +
               arm +
               '.json"',
           );
-          return send({
-            ...row,
-            case_id: reference().case_id,
-            scope: "16 fixed points",
-          });
+          if (archived)
+            return send({
+              ...row,
+              case_id: reference().case_id,
+              scope: "16 fixed points",
+            });
+          return send(exportValues(row, reference()));
         }
         if (req.method === "POST") {
+          if (!current)
+            throw new InputError(403, "Архив доступен только для чтения");
           const data = await readJson(req);
+          if (Object.keys(data).length !== 1 || !Object.hasOwn(data, "confirm"))
+            throw new InputError(400, "Проверьте поля запроса");
           if (
-            Object.keys(data).length !== 2 ||
-            data.case_id !== reference().case_id ||
-            !Object.hasOwn(data, "confirm")
+            data.confirm !==
+            [provider.mode, reference().case_id, protocol, arm].join("-")
           )
-            throw new InputError(400, "Проверьте версию опыта");
-          if (data.confirm !== provider.mode + "-" + data.case_id + "-" + arm)
             throw new InputError(
               409,
-              "Подтвердите текущий режим и способ решения",
+              "Подтвердите режим, версию протокола и способ решения",
             );
           const result = await attemptHotspot(
             db,
