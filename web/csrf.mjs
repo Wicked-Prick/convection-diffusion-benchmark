@@ -10,6 +10,8 @@ const actions = new Set([
   "/api/origin-check",
   "/api/runs",
   "/api/samples",
+  "/api/hotspot/direct",
+  "/api/hotspot/assisted",
 ]);
 const fresh = () => randomBytes(32).toString("hex");
 const loopback = new Set();

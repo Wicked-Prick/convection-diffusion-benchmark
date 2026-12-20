@@ -15,3 +15,8 @@ refinement/*
 !refinement/sample.test.mjs
 !refinement/method-check.mjs
 !refinement/method.test.mjs
+!hotspot/
+hotspot/*
+!hotspot/*.mjs
+!hotspot/*.tsx
+!hotspot/scenario.json

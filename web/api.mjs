@@ -1,3 +1,5 @@
+import { attemptHotspot, hotspotPage, hotspotRun } from "./hotspot/runs.mjs";
+import { reference } from "./hotspot/reference.mjs";
 import { STEP, TRANSPORT } from "./cases.ts";
 import { createProtection } from "./csrf.mjs";
 import {
@@ -85,6 +87,15 @@ export function createApp(db, provider = { mode: "off" }) {
     (!cloud || !tunnel || !["mock", "live"].includes(provider.mode))
   )
     throw Error("Sample mode requires the private Codespaces deployment");
+  const hotspot = process.env.HYDRO_HOTSPOT === "1";
+  if (
+    hotspot &&
+    (samples || !cloud || !tunnel || !["mock", "live"].includes(provider.mode))
+  )
+    throw Error(
+      "Hotspot mode requires an isolated private Codespaces deployment",
+    );
+  if (hotspot) reference();
   const profiles = samples ? loadProfiles() : null;
   const protection = cloud && createProtection(cloud, tunnel);
   return createServer(async (req, res) => {
@@ -151,6 +162,58 @@ export function createApp(db, provider = { mode: "off" }) {
           );
         return send({ ok: true });
       }
+      if (req.method === "GET" && path === "/api/hotspot") {
+        const page = hotspot
+          ? await hotspotPage(db, provider.mode)
+          : { mode: "off", runs: [] };
+        return send({ ...page, data: reference() });
+      }
+      const arm = /^\/api\/hotspot\/(direct|assisted)$/.exec(path)?.[1];
+      if (arm) {
+        if (!hotspot)
+          throw new InputError(403, "Запуски третьего опыта отключены");
+        if (url.search) throw new InputError(400, "Лишние параметры");
+        if (req.method === "GET") {
+          const row = await hotspotRun(db, provider.mode, arm);
+          if (!row) return send({}, 404);
+          res.setHeader(
+            "Content-Disposition",
+            'attachment; filename="hotspot-v1-' +
+              provider.mode +
+              "-" +
+              arm +
+              '.json"',
+          );
+          return send({
+            ...row,
+            case_id: reference().case_id,
+            scope: "16 fixed points",
+          });
+        }
+        if (req.method === "POST") {
+          const data = await readJson(req);
+          if (
+            Object.keys(data).length !== 2 ||
+            data.case_id !== reference().case_id ||
+            !Object.hasOwn(data, "confirm")
+          )
+            throw new InputError(400, "Проверьте версию опыта");
+          if (data.confirm !== provider.mode + "-" + data.case_id + "-" + arm)
+            throw new InputError(
+              409,
+              "Подтвердите текущий режим и способ решения",
+            );
+          const result = await attemptHotspot(
+            db,
+            provider,
+            arm,
+            reference().values,
+          );
+          if (!result)
+            throw new InputError(409, "Попытка уже занята. Обновите историю.");
+          return send(result, 201);
+        }
+      }
       if (req.method === "POST" && path === "/api") {
         const { n, dt, t, case_id } = await input(req, {
           [TRANSPORT]: ["n", "dt", "t"],
@@ -193,8 +256,8 @@ export function createApp(db, provider = { mode: "off" }) {
         return send(row, 201);
       }
       if (req.method === "POST" && path === "/api/runs") {
-        if (samples)
-          throw new InputError(403, "В этом режиме доступны только выборки");
+        if (samples || hotspot)
+          throw new InputError(403, "Прежняя серия отключена в этом режиме");
         const { slot, confirm } = await input(req, {
           [TRANSPORT]: ["slot", "confirm"],
         });
@@ -265,7 +328,7 @@ export function createApp(db, provider = { mode: "off" }) {
           convergence: case_id === STEP ? [] : convergence,
           codespaces: Boolean(cloud),
           sampleMode: samples ? provider.mode : "off",
-          mode: samples || case_id === STEP ? "off" : provider.mode,
+          mode: samples || hotspot || case_id === STEP ? "off" : provider.mode,
           runs,
         });
       }

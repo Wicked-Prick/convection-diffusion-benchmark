@@ -4,7 +4,8 @@
   "scripts": {
     "test": "node --test test.mjs",
     "start": "node server.mjs",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build && npm run study:hotspot",
+    "study:hotspot": "node hotspot/study.mjs"
   },
   "type": "module",
   "dependencies": {

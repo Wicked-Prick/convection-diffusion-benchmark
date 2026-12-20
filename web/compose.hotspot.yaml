@@ -1,0 +1,5 @@
+# Only for the explicit hotspot-mock and hotspot-live Codespaces modes.
+services:
+  web:
+    environment:
+      HYDRO_HOTSPOT: "1"

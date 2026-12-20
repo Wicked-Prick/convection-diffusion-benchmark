@@ -8,11 +8,12 @@ export HYDRO_ORIGIN="https://${CODESPACE_NAME}-3000.app.github.dev"
 export DEEPSEEK_MODE=mock
 extra=()
 case "${1:-mock}" in
+  hotspot-mock|hotspot-live) extra=(-f compose.hotspot.yaml) ;;
   samples-mock|samples-live) extra=(-f compose.samples.yaml) ;;
 esac
 case "${1:-mock}" in
-  mock|samples-mock) unset DEEPSEEK_API_KEY ;;
-  live|samples-live)
+  mock|samples-mock|hotspot-mock) unset DEEPSEEK_API_KEY ;;
+  live|samples-live|hotspot-live)
     : "${DEEPSEEK_API_KEY:?Set the user Codespaces secret first}"
     [[ -n ${DEEPSEEK_API_KEY//[[:space:]]/} ]] || exit 1
     gh codespace ports visibility 3000:private -c "$CODESPACE_NAME" ||

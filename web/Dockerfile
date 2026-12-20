@@ -5,7 +5,7 @@ RUN --mount=type=secret,id=npm_ca \
     if [ -f /run/secrets/npm_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/npm_ca; fi && \
     npm ci --no-audit --no-fund
 COPY . .
-RUN npm test && node --test refinement/sample.test.mjs refinement/method.test.mjs && npm run build && npm prune --omit=dev --no-audit --no-fund
+RUN npm test && node --test refinement/sample.test.mjs refinement/method.test.mjs && npm run build && node --test hotspot/*.test.mjs && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:24-bookworm-slim AS runtime
 WORKDIR /app
@@ -13,6 +13,8 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json *.mjs solver.ts step.ts cases.ts ./
 COPY --chown=node:node migrations ./migrations
+COPY --chown=node:node hotspot/protocol.mjs hotspot/reference.mjs hotspot/runs.mjs hotspot/scenario.json ./hotspot/
+COPY --from=build --chown=node:node /app/hotspot/output/reference.json ./hotspot/output/reference.json
 COPY --chown=node:node refinement/sample-*.mjs refinement/method-check.mjs ./refinement/
 USER node
 ENV HOST=0.0.0.0
