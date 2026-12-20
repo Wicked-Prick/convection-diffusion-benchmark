@@ -5,10 +5,23 @@
     "ghcr.io/devcontainers/features/docker-in-docker:2": {},
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },
-  "forwardPorts": [3000],
+  "forwardPorts": [
+    3000
+  ],
   "portsAttributes": {
-    "3000": { "label": "Hydro", "onAutoForward": "notify", "protocol": "http" }
+    "3000": {
+      "label": "Hydro",
+      "onAutoForward": "notify",
+      "protocol": "http"
+    }
   },
-  "otherPortsAttributes": { "onAutoForward": "ignore" },
-  "postStartCommand": "bash .devcontainer/start.sh"
+  "otherPortsAttributes": {
+    "onAutoForward": "ignore"
+  },
+  "postStartCommand": "bash .devcontainer/start.sh",
+  "secrets": {
+    "DEEPSEEK_API_KEY": {
+      "description": "Личный API-ключ DeepSeek, необязательный. Без ключа работает численное демо. С ключом платный режим включается отдельно."
+    }
+  }
 }
