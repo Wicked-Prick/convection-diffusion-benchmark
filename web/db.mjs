@@ -1,17 +1,27 @@
 import knex from "knex";
+import { readdir, readFile } from "node:fs/promises";
 import { solve } from "./solver.ts";
-if (!process.env.DATABASE_URL) throw Error("Задайте DATABASE_URL");
-export const db = knex({ client: "pg", connection: process.env.DATABASE_URL });
-await db.raw(`
-CREATE TABLE IF NOT EXISTS experiments(
- id serial primary key, created timestamptz default now(), n int not null,
- dt float8 not null, t float8 not null, result jsonb not null);
-CREATE TABLE IF NOT EXISTS runs(
- id serial primary key, experiment int references experiments(id) not null,
- created timestamptz default now(), slot int unique check(slot between 1 and 9),
- request jsonb not null, raw text, result jsonb, status text not null, ms int, http int);
-`);
-export async function save(n, dt, t) {
+
+export function connect(connection, searchPath) {
+  if (!connection) throw Error("Задайте DATABASE_URL");
+  return knex({ client: "pg", connection, searchPath });
+}
+export async function migrate(db) {
+  const dir = new URL("./migrations/", import.meta.url);
+  const files = (await readdir(dir)).filter((x) => x.endsWith(".sql")).sort();
+  await db.transaction(async (trx) => {
+    await trx.raw("select pg_advisory_xact_lock(4809839)");
+    await trx.raw(
+      "CREATE TABLE IF NOT EXISTS schema_versions (name text PRIMARY KEY, applied timestamptz DEFAULT now())",
+    );
+    for (const name of files) {
+      if (await trx("schema_versions").where({ name }).first()) continue;
+      await trx.raw(await readFile(new URL(name, dir), "utf8"));
+      await trx("schema_versions").insert({ name });
+    }
+  });
+}
+export async function save(db, n, dt, t) {
   const result = solve(n, dt, t);
   const [row] = await db("experiments")
     .insert({ n, dt, t, result })

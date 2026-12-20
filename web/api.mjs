@@ -1,0 +1,132 @@
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { save } from "./db.mjs";
+import { solve } from "./solver.ts";
+
+const convergence = [8, 16, 32, 64].map((n) => {
+  const { rmse, max } = solve(n, 0.005, 0.25);
+  return { n, rmse, max };
+});
+const pageSize = 10;
+class InputError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+async function input(req, keys) {
+  if (
+    req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !==
+    "application/json"
+  )
+    throw new InputError(415, "Требуется JSON");
+  if (
+    req.headers.origin &&
+    !["https://" + req.headers.host, "http://" + req.headers.host].includes(
+      req.headers.origin,
+    )
+  )
+    throw new InputError(403, "Другой источник запроса");
+  const chunks = [];
+  let size = 0;
+  for await (const part of req) {
+    size += part.length;
+    if (size > 1024) throw new InputError(413, "Слишком большой запрос");
+    chunks.push(part);
+  }
+  let data;
+  try {
+    data = JSON.parse(Buffer.concat(chunks).toString());
+  } catch {}
+  if (
+    !data ||
+    typeof data !== "object" ||
+    Array.isArray(data) ||
+    Object.keys(data).length !== keys.length ||
+    keys.some((k) => !Object.hasOwn(data, k))
+  )
+    throw new InputError(400, "Проверьте поля запроса");
+  return data;
+}
+export function createApp(db) {
+  return createServer(async (req, res) => {
+    const send = (
+      data,
+      status = 200,
+      type = "application/json; charset=utf-8",
+    ) => {
+      res.writeHead(status, {
+        "Content-Type": type,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy":
+          "frame-ancestors 'none'; connect-src 'self'; base-uri 'none'",
+      });
+      res.end(Buffer.isBuffer(data) ? data : JSON.stringify(data));
+    };
+    try {
+      const url = new URL(req.url, "http://localhost");
+      const path = url.pathname;
+      if (req.method === "POST" && path === "/api") {
+        const { n, dt, t } = await input(req, ["n", "dt", "t"]);
+        const id = await save(db, n, dt, t);
+        return send({ id }, 201);
+      }
+      if (req.method !== "GET") return send({}, 405);
+      if (path === "/api/health") {
+        await db.raw("select 1");
+        return send({ ok: true });
+      }
+      if (path === "/api") {
+        const value = url.searchParams.get("page") ?? "1";
+        if (!/^[1-9]\d{0,8}$/.test(value))
+          throw new InputError(400, "Неверная страница");
+        const page = Number(value);
+        const [items, count, runs] = await Promise.all([
+          db("experiments")
+            .select("id", "created", "n", "dt", "t")
+            .orderBy("id", "desc")
+            .limit(pageSize)
+            .offset((page - 1) * pageSize),
+          db("experiments").count("* as total").first(),
+          db("runs")
+            .select("experiment", "status", "ms", "slot")
+            .orderBy("slot"),
+        ]);
+        return send({
+          page,
+          pageSize,
+          total: Number(count.total),
+          items,
+          convergence,
+          runs,
+        });
+      }
+      if (/^\/api\/[1-9]\d{0,9}$/.test(path)) {
+        const id = Number(path.slice(5));
+        const exp =
+          id <= 2147483647 && (await db("experiments").where({ id }).first());
+        if (!exp) return send({ error: "Расчёт не найден" }, 404);
+        return send({
+          ...exp,
+          runs: await db("runs").where({ experiment: id }).orderBy("slot"),
+        });
+      }
+      if (path === "/")
+        return send(
+          await readFile(new URL("./dist/index.html", import.meta.url)),
+          200,
+          "text/html; charset=utf-8",
+        );
+      return send({}, 404);
+    } catch (e) {
+      if (e instanceof InputError) return send({ error: e.message }, e.status);
+      if (e instanceof RangeError && e.message.startsWith("Проверьте"))
+        return send({ error: e.message }, 400);
+      return send(
+        { error: "Сервер недоступен. Проверьте сборку и подключение к БД." },
+        500,
+      );
+    }
+  });
+}

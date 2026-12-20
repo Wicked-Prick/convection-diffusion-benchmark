@@ -1,3 +1,10 @@
-node_modules/
-dist/
-.env*
+*
+!*.mjs
+!*.tsx
+!*.ts
+!*.css
+!index.html
+!package*.json
+!tsconfig.json
+!migrations/
+!requests/

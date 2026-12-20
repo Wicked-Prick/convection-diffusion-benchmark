@@ -1,408 +1,386 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Field, Plot, fmt } from "./charts";
 import { solve } from "./solver";
+import { local, request, type Item, type Run, type View } from "./client";
 import "./style.css";
 
-type Metrics = { rmse: number; max: number };
-type Item = { id: number; n: number; t: number; dt: number; created: string };
-type Run = {
-  slot: number;
-  status: string;
-  experiment: number;
-  ms: number;
-  result?: { field: number[]; exact: Metrics; fvm: Metrics };
-};
-type View = { id: number; result: ReturnType<typeof solve>; runs: Run[] };
-const local = location.protocol === "file:";
-const grids = [8, 16, 32, 64],
-  colors = ["#006f68", "#eb743c", "#6047ae"];
-const fmt = (x: number) => x.toPrecision(4);
-const reference = grids.map((n) => solve(n, 0.005, 0.25));
-const diff = (a: number[], b: number[]) => a.map((v, i) => Math.abs(v - b[i]));
-function Field({
-  title,
-  a,
-  limit,
-  absolute = false,
-}: {
-  title: string;
-  a: number[];
-  limit: number;
-  absolute?: boolean;
-}) {
-  const n = Math.sqrt(a.length),
-    low = absolute ? 0 : -limit;
-  const [index, hover] = useState(0);
-  const p = Math.min(index, a.length - 1);
-  return (
-    <article>
-      <h3>{title}</h3>
-      <svg
-        className="map"
-        viewBox={`0 0 ${n} ${n}`}
-        shapeRendering="crispEdges"
-        aria-label={title}
-        onPointerMove={(e) => {
-          const b = e.currentTarget.getBoundingClientRect();
-          const cell = (x: number) =>
-            Math.max(0, Math.min(n - 1, Math.floor(x * n)));
-          hover(
-            cell((e.clientX - b.left) / b.width) +
-              n * (n - 1 - cell((e.clientY - b.top) / b.height)),
-          );
-        }}
-      >
-        {a.map((v, i) => (
-          <rect
-            key={i}
-            x={i % n}
-            y={n - 1 - Math.floor(i / n)}
-            width="1"
-            height="1"
-            fill={`color-mix(in srgb, ${v < 0 ? "#184d91" : "#df4921"} ${(100 * Math.abs(v)) / (limit || 1)}%, #faf6df)`}
-          />
-        ))}
-      </svg>
-      <div className="scale">
-        {fmt(low)}
-        <i className={absolute ? "abs" : ""} />
-        {fmt(limit)}
-      </div>
-      <small>
-        x {fmt(((p % n) + 0.5) / n)} · y {fmt((Math.floor(p / n) + 0.5) / n)} ·{" "}
-        {fmt(a[p])}
-      </small>
-    </article>
-  );
-}
-function Plot({
-  title,
-  lines,
-  labels,
-}: {
-  title: string;
-  lines: [string, number[]][];
-  labels: string[];
-}) {
-  const all = lines.flatMap((l) => l[1]),
-    min = Math.min(...all),
-    max = Math.max(...all);
-  const x = (i: number) => 82 + (350 * i) / Math.max(1, labels.length - 1);
-  return (
-    <article>
-      <h3>{title}</h3>
-      <svg viewBox="0 0 460 185">
-        {[0, 0.5, 1].map((f) => (
-          <g key={f}>
-            <path d={`M82 ${15 + 140 * f}h350`} stroke="#d7e1df" />
-            <text x="0" y={19 + 140 * f}>
-              {fmt(max - (max - min) * f)}
-            </text>
-          </g>
-        ))}
-        {lines.map(([name, a], j) => (
-          <g key={name}>
-            <polyline
-              fill="none"
-              stroke={colors[j]}
-              strokeWidth="2.7"
-              points={a
-                .map(
-                  (v, i) =>
-                    x(i) + "," + (15 + (140 * (max - v)) / (max - min || 1)),
-                )
-                .join(" ")}
-            />
-            {a.map((v, i) => (
-              <circle
-                key={i}
-                cx={x(i)}
-                cy={15 + (140 * (max - v)) / (max - min || 1)}
-                r={a.length < 20 ? 3 : 1.6}
-                fill={colors[j]}
-              >
-                <title>
-                  {labels[i]} · {v}
-                </title>
-              </circle>
-            ))}
-          </g>
-        ))}
-        {labels.map(
-          (v, i) =>
-            (labels.length <= 5 ||
-              !i ||
-              i === labels.length - 1 ||
-              i === Math.floor(labels.length / 2)) && (
-              <text key={i} x={x(i)} y="177" textAnchor="middle">
-                {v}
-              </text>
-            ),
-        )}
-      </svg>
-      {lines.map(([name], i) => (
-        <small key={name} style={{ color: colors[i] }}>
-          ● {name}　
-        </small>
-      ))}
-    </article>
-  );
-}
-async function request(path: string, body?: object) {
-  const r = await fetch(
-    "/api" + path,
-    body
-      ? {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }
-      : {},
-  );
-  const data = await r.json();
-  if (!r.ok) throw Error(data.error || "Запуск недоступен");
-  return data;
-}
+const grids = [8, 16, 32, 64];
+const preview = solve(16, 0.005, 0.25);
+const localCurve = local ? grids.map((n) => solve(n, 0.005, 0.25).rmse) : [];
+const pageSize = 10;
 function App() {
-  const [n, setN] = useState(32),
-    [dt, setDt] = useState(0.005),
-    [t, setT] = useState(0.25);
+  const [n, setN] = useState(preview.n),
+    [dt, setDt] = useState(preview.dt),
+    [t, setT] = useState(String(preview.t));
+  const [view, setView] = useState<View>({ id: 0, result: preview, runs: [] });
   const [items, setItems] = useState<Item[]>([]),
-    [runs, setRuns] = useState<Run[]>([]);
-  const [view, setView] = useState<View>({
-    id: 0,
-    result: reference[2],
-    runs: [],
-  });
-  const [slot, setSlot] = useState(0),
-    [message, msg] = useState(""),
-    [busy, wait] = useState(false);
-  async function load(id?: number, save = false, requestedSlot?: number) {
+    [page, setPage] = useState(1),
+    [total, setTotal] = useState(0);
+  const [curve, setCurve] = useState(localCurve);
+  const [runs, setRuns] = useState<Run[]>([]),
+    [slot, setSlot] = useState(0);
+  const [message, msg] = useState(""),
+    [busy, wait] = useState(false),
+    [tab, show] = useState("calc");
+  const lock = useRef(false);
+  async function load(
+    id?: number,
+    save = false,
+    requestedSlot = 0,
+    targetPage = 1,
+    onlyList = false,
+  ) {
+    if (lock.current) return;
+    lock.current = true;
     wait(true);
     msg("");
     try {
-      let list: Item[], selected: View | undefined;
+      let selected: View | undefined;
       if (local) {
-        list = JSON.parse(localStorage.getItem("hydro-v1") || "[]");
+        let list: Item[] = JSON.parse(localStorage.getItem("hydro-v1") || "[]");
         if (save) {
-          const result = solve(n, dt, t);
+          const result = solve(n, dt, Number(t));
           id = Date.now();
-          list = [{ id, n, dt, t, created: new Date().toISOString() }, ...list];
+          const record = {
+            id,
+            n,
+            dt,
+            t: Number(t),
+            created: new Date().toISOString(),
+          };
+          list = [record, ...list];
           localStorage.setItem(
             "exp-" + id,
-            JSON.stringify({ result, id, runs: [] }),
+            JSON.stringify({ ...record, result, runs: [] }),
           );
           localStorage.setItem("hydro-v1", JSON.stringify(list));
         }
+        setItems(
+          list.slice((targetPage - 1) * pageSize, targetPage * pageSize),
+        );
+        setTotal(list.length);
         id ??= list[0]?.id;
-        if (id)
+        if (id && !onlyList)
           selected = JSON.parse(localStorage.getItem("exp-" + id) || "null");
       } else {
-        if (save) id = (await request("", { n, dt, t })).id;
-        const data = await request("");
-        list = data.items;
+        if (save) id = (await request("", { n, dt, t: Number(t) })).id;
+        const data = await request("?page=" + targetPage);
+        setItems(data.items);
+        setTotal(data.total);
         setRuns(data.runs);
-        id ??= list[0]?.id;
-        if (id) selected = await request("/" + id);
+        setCurve(data.convergence.map((v: { rmse: number }) => v.rmse));
+        id ??= data.items[0]?.id;
+        if (id && !onlyList) selected = await request("/" + id);
       }
-      setItems(list);
+      setPage(targetPage);
       if (selected) {
         setView(selected);
-        setSlot(
-          requestedSlot ||
-            selected.runs.find((r) => r.status === "valid")?.slot ||
-            0,
-        );
+        setSlot(requestedSlot);
+        show("calc");
         setN(selected.result.n);
-        setT(selected.result.t);
         setDt(selected.result.dt);
+        setT(String(selected.result.t));
       }
     } catch (e) {
-      msg(e instanceof Error ? e.message : "Ошибка сохранения");
+      msg(e instanceof Error ? e.message : "Не удалось загрузить расчёт");
     } finally {
+      lock.current = false;
       wait(false);
     }
   }
   useEffect(() => {
-    load();
+    void load();
   }, []);
-  const s = view.result,
-    model = view.runs.find((r) => r.slot === slot)?.result;
-  const second = model?.field || s.exact,
-    err = diff(s.field, second),
-    limit = Math.max(...s.field.map(Math.abs), ...second.map(Math.abs));
+  const s = view.result;
+  const run = view.runs.find((r) => r.slot === slot);
+  const model = run?.result;
+  const second = model?.field || s.exact;
+  const err = s.field.map((v, i) => Math.abs(v - second[i]));
+  const limit = Math.max(...s.field.map(Math.abs), ...second.map(Math.abs));
   const section = (a: number[]) =>
     a.slice((s.n * s.n) / 2, (s.n * s.n) / 2 + s.n);
-  const valid = runs.filter((r) => r.status === "valid").length;
-  const download = () => {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const changed = n !== s.n || dt !== s.dt || Number(t) !== s.t;
+  function download() {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(
-      new Blob([JSON.stringify(view)], { type: "application/json" }),
+      new Blob(
+        [
+          JSON.stringify({
+            ...view,
+            selectedSlot: slot || null,
+            ordering: "iy*n+ix",
+            scheme: "power-law / backward Euler / cell centres",
+          }),
+        ],
+        { type: "application/json" },
+      ),
     );
-    a.download = "experiment-" + view.id + ".json";
+    a.download = view.id ? "experiment-" + view.id + ".json" : "preview.json";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
+  }
   return (
     <main>
       <header>
-        <b>∿　Лаборатория переноса</b>
+        <b>
+          <svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true">
+            <rect width="34" height="34" rx="9" fill="#006962" />
+            <path
+              d="M5 15Q10 7 17 13T29 11M5 21Q10 13 17 19T29 17M5 27Q10 19 17 25T29 23"
+              stroke="white"
+              fill="none"
+              strokeWidth="2"
+            />
+          </svg>
+          Лаборатория переноса
+        </b>
         <span>{local ? "Локальная история" : "PostgreSQL 15"}</span>
       </header>
       <h1>Конвекция и диффузия</h1>
       <details>
         <summary>∂φ/∂t + y ∂φ/∂x + x ∂φ/∂y = Δφ − 1　·　Условия задачи</summary>
         <p>
-          Единичный квадрат. При t = 0 поле φ = x² − y². Слева φ = −t − y²,
-          снизу φ = x² − t. Справа ∂φ/∂x = 2, сверху ∂φ/∂y = −2. Точное решение
-          φ = x² − y² − t.
+          Единичный квадрат, скорость (y, x). При t = 0 поле φ = x² − y². Слева
+          φ = −t − y², снизу φ = x² − t. Справа ∂φ/∂x = 2, сверху ∂φ/∂y = −2.
+          Точное решение φ = x² − y² − t.
         </p>
         Метод контрольного объёма · Степенная схема Патанкара · Неявный Эйлер
       </details>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          load(undefined, true);
-        }}
-      >
-        <label>
-          Сетка
-          <select value={n} onChange={(e) => setN(+e.target.value)}>
-            {grids.map((x) => (
-              <option key={x} value={x}>
-                {x} × {x}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Шаг Δt
-          <select value={dt} onChange={(e) => setDt(+e.target.value)}>
-            {[0.0025, 0.005, 0.01].map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Время t
-          <input
-            required
-            type="number"
-            step={dt}
-            min={dt}
-            max={1}
-            value={t || ""}
-            onChange={(e) => setT(+e.target.value)}
-          />
-        </label>
-        <button disabled={busy}>Рассчитать и сохранить</button>
-        <label>
-          История ({items.length})
-          <select
-            disabled={busy || !items.length}
-            value={view.id}
-            onChange={(e) => load(+e.target.value)}
+      <nav>
+        {[
+          ["calc", "Расчёт"],
+          ["history", "История · " + total],
+          ["series", "DeepSeek"],
+        ].map(([key, title]) => (
+          <button
+            key={key}
+            aria-pressed={tab === key}
+            disabled={busy}
+            onClick={() => {
+              show(key);
+              msg("");
+              if (key !== "calc") void load(undefined, false, 0, 1, true);
+            }}
           >
-            {!items.length && <option>Нет запусков</option>}
-            {items.map((i) => (
-              <option key={i.id} value={i.id}>
-                {i.n}² · {i.t} · {new Date(i.created).toLocaleString("ru")}
-              </option>
-            ))}
-          </select>
-        </label>
-      </form>
+            {title}
+          </button>
+        ))}
+      </nav>
       {message && <p role="alert">{message}</p>}
-      <div className="bar">
-        <h2>
-          {view.id ? "Результат" : "Предпросмотр"} · {s.n} × {s.n} · t = {s.t} ·
-          Δt = {s.dt}
-        </h2>
-        <button className="link" onClick={download}>
-          Скачать JSON ↓
-        </button>
-      </div>
-      <div className="metrics">
-        <b>МКО и точное решение</b>
-        <span>RMSE　{fmt(s.rmse)}</span>
-        <span>max |Δφ|　{fmt(s.max)}</span>
-      </div>
-      {view.runs.length > 0 && (
-        <select value={slot} onChange={(e) => setSlot(+e.target.value)}>
-          <option value={0}>Точное решение</option>
-          {view.runs.map((r) => (
-            <option key={r.slot} disabled={!r.result} value={r.slot}>
-              DeepSeek #{r.slot} · {r.status} · API {r.ms} мс
-            </option>
-          ))}
-        </select>
-      )}
-      {model && (
-        <p>
-          DeepSeek относительно МКО и аналитики соответственно · RMSE{" "}
-          {fmt(model.fvm.rmse)} / {fmt(model.exact.rmse)} · max{" "}
-          {fmt(model.fvm.max)} / {fmt(model.exact.max)}
-        </p>
-      )}
-      <div className="fields">
-        <Field title="Численное поле" a={s.field} limit={limit} />
-        <Field
-          title={model ? "DeepSeek" : "Точное решение"}
-          a={second}
-          limit={limit}
-        />
-        <Field
-          title="Абсолютное расхождение"
-          absolute
-          a={err}
-          limit={Math.max(...err)}
-        />
-      </div>
-      <div className="charts">
-        <Plot
-          title={"Сечение при y = " + fmt(0.5 + 0.5 / s.n)}
-          labels={section(s.field).map((_, i) => fmt((i + 0.5) / s.n))}
-          lines={[
-            [model ? "DeepSeek" : "Аналитика", section(second)],
-            ["МКО", section(s.field)],
-          ]}
-        />
-        <Plot
-          title="Ошибка по времени"
-          lines={[
-            ["RMSE относительно аналитики", s.history.map((h) => h.rmse)],
-          ]}
-          labels={s.history.map((h) => fmt(h.time))}
-        />
-        <Plot
-          title="Сходимость при t = 0,25 и Δt = 0,005"
-          labels={grids.map((x) => "N=" + x)}
-          lines={[["RMSE по сеткам", reference.map((x) => x.rmse)]]}
-        />
+      {tab === "history" && (
         <article>
-          <h3>DeepSeek Flash</h3>
-          <p>
-            {runs.length
-              ? "Корректных ответов " + valid + " из " + runs.length
-              : "Нет ответов модели"}
-          </p>
-          Сетка 8 × 8 · три повтора для каждого момента времени.
+          <div className="bar">
+            <h2>Сохранённые расчёты</h2>
+            <button
+              className="link"
+              disabled={busy}
+              onClick={() => load(undefined, false, 0, page, true)}
+            >
+              Обновить
+            </button>
+          </div>
+          {!total && <p>История пуста. Выполните первый расчёт.</p>}
+          {items.map((i) => (
+            <button
+              className="row"
+              key={i.id}
+              disabled={busy}
+              onClick={() => load(i.id, false, 0, page)}
+            >
+              <strong>
+                № {i.id}　 {i.n} × {i.n}
+              </strong>
+              <span>
+                t = {i.t} · Δt = {i.dt}
+              </span>
+              <small>{new Date(i.created).toLocaleString("ru")}</small>
+              <b>Открыть →</b>
+            </button>
+          ))}
+          {pages > 1 && (
+            <div className="bar">
+              <button
+                className="link"
+                disabled={busy || page <= 1}
+                onClick={() => load(undefined, false, 0, page - 1, true)}
+              >
+                ← Назад
+              </button>
+              {page} / {pages}
+              <button
+                className="link"
+                disabled={busy || page >= pages}
+                onClick={() => load(undefined, false, 0, page + 1, true)}
+              >
+                Далее →
+              </button>
+            </div>
+          )}
+        </article>
+      )}
+      {tab === "series" && (
+        <article>
+          <h2>DeepSeek Flash</h2>
           <p>
             {local
-              ? "Серия запускается в серверной версии."
-              : "Запуск серии через терминал сервера. Для просмотра обновите страницу."}
+              ? "Откройте серверную версию."
+              : "Сохранено попыток " + runs.length + " из 9"}
           </p>
           {runs.map((r) => (
             <button
               key={r.slot}
-              className="link"
               onClick={() => load(r.experiment, false, r.slot)}
             >
-              #{r.slot} · {r.status}
+              № {r.slot} · {r.status}
             </button>
           ))}
         </article>
-      </div>
+      )}
+      {tab === "calc" && (
+        <>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void load(undefined, true);
+            }}
+          >
+            <label>
+              Сетка N × N
+              <select
+                disabled={busy}
+                value={n}
+                onChange={(e) => setN(+e.target.value)}
+              >
+                {grids.map((x) => (
+                  <option key={x} value={x}>
+                    {x} × {x}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Шаг Δt
+              <select
+                disabled={busy}
+                value={dt}
+                onChange={(e) => setDt(+e.target.value)}
+              >
+                {[0.0025, 0.005, 0.01].map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Время t
+              <input
+                disabled={busy}
+                required
+                type="number"
+                step={dt}
+                min={dt}
+                max={1}
+                value={t}
+                onChange={(e) => setT(e.target.value)}
+              />
+            </label>
+            <button disabled={busy}>
+              {busy ? "Загрузка…" : "Рассчитать и сохранить"}
+            </button>
+          </form>
+          {changed && (
+            <p className="note">
+              Параметры изменены. Ниже показан предыдущий результат.
+            </p>
+          )}
+          <div className="bar">
+            <h2 aria-live="polite">
+              {view.id ? "Расчёт № " + view.id : "Предпросмотр"} · {s.n} × {s.n}{" "}
+              · t = {s.t} · Δt = {s.dt}
+            </h2>
+            <button className="link" onClick={download}>
+              Скачать JSON ↓
+            </button>
+          </div>
+          <div className="metrics">
+            <b>МКО и точное решение</b>
+            <span>RMSE　{fmt(s.rmse)}</span>
+            <span>max |Δφ|　{fmt(s.max)}</span>
+          </div>
+          {view.runs.length > 0 && (
+            <label>
+              Сравнение
+              <select value={slot} onChange={(e) => setSlot(+e.target.value)}>
+                <option value={0}>Точное решение</option>
+                {view.runs.map((r) => (
+                  <option key={r.slot} value={r.slot}>
+                    DeepSeek № {r.slot} · {r.status}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {model && (
+            <p>
+              RMSE и максимум относительно МКО　{fmt(model.fvm.rmse)} /{" "}
+              {fmt(model.fvm.max)} · относительно аналитики　
+              {fmt(model.exact.rmse)} / {fmt(model.exact.max)}
+            </p>
+          )}
+          <div className="fields">
+            <Field title="Численное поле" a={s.field} limit={limit} />
+            <Field
+              title={model ? "DeepSeek" : "Точное решение"}
+              a={second}
+              limit={limit}
+            />
+            <Field
+              title="Абсолютное расхождение"
+              absolute
+              a={err}
+              limit={Math.max(...err)}
+            />
+          </div>
+          <div className="charts">
+            <Plot
+              title={"Сечение при y = " + fmt(0.5 + 0.5 / s.n)}
+              labels={section(s.field).map((_, i) => fmt((i + 0.5) / s.n))}
+              lines={[
+                [model ? "DeepSeek" : "Аналитика", section(second)],
+                ["МКО", section(s.field)],
+              ]}
+            />
+            <Plot
+              title="Ошибка МКО по времени"
+              lines={[
+                ["RMSE", s.history.map((h) => h.rmse)],
+                ["max |Δφ|", s.history.map((h) => h.max)],
+              ]}
+              labels={s.history.map((h) => fmt(h.time))}
+            />
+            {curve.length > 0 && (
+              <Plot
+                title="Сходимость при t = 0,25 и Δt = 0,005"
+                labels={grids.map((x) => "N=" + x)}
+                lines={[["RMSE по сеткам", curve]]}
+              />
+            )}
+            <article>
+              <h3>Как читать результат</h3>
+              <p>
+                Цвет показывает значение φ в центре ячейки. Наведите указатель
+                на поле для просмотра координат. Оси идут вправо и вверх.
+              </p>
+              <p>
+                Первая пара полей имеет общую шкалу. Справа показан модуль их
+                разности на отдельной шкале. Ошибки МКО вычислены относительно
+                аналитики.
+              </p>
+            </article>
+          </div>
+        </>
+      )}
     </main>
   );
 }

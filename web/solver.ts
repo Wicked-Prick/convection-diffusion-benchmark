@@ -16,7 +16,7 @@ export function solve(n: number, dt: number, t: number) {
     t > 1 ||
     Math.abs(steps * dt - t) > 1e-12
   )
-    throw Error("Проверьте сетку и кратность времени шагу");
+    throw RangeError("Проверьте сетку и кратность времени шагу");
   const { m, w, mass, a, source, slope, initial } = assemble(n, dt);
   // Banded LU without pivoting (strict diagonal dominance).
   for (let p = 0; p < m; p++) {

@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { validate } from "./validate.mjs";
-import { db, save } from "./db.mjs";
+import { connect, migrate, save } from "./db.mjs";
+const db = connect(process.env.DATABASE_URL);
+await migrate(db);
 const key = process.env.DEEPSEEK_API_KEY;
 try {
   for (const [i, name] of ["005", "010", "025"].entries()) {
@@ -15,7 +17,7 @@ try {
     const prior = await db("runs")
       .where({ slot: i * 3 + 1 })
       .first();
-    const experiment = prior?.experiment ?? (await save(8, 0.005, t));
+    const experiment = prior?.experiment ?? (await save(db, 8, 0.005, t));
     const { result } = await db("experiments")
       .where({ id: experiment })
       .first();
