@@ -1,0 +1,24 @@
+{
+  "name": "web",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --test test.mjs",
+    "start": "node server.mjs",
+    "build": "tsc --noEmit && vite build"
+  },
+  "type": "module",
+  "dependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "knex": "^3.3.0",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}
