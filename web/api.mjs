@@ -1,4 +1,5 @@
 import { STEP, TRANSPORT } from "./cases.ts";
+import { createProtection } from "./csrf.mjs";
 import { attempt } from "./series.mjs";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -45,33 +46,17 @@ async function readJson(req) {
   return data;
 }
 
-// Only the actual Origin is authoritative, never the body or proxy headers.
-function checkOrigin(req) {
+function checkLocalOrigin(req) {
   if (
-    cloud
-      ? req.headers.origin !== cloud
-      : req.headers.origin &&
-        !["https://" + req.headers.host, "http://" + req.headers.host].includes(
-          req.headers.origin,
-        )
-  ) {
-    const origin = req.headers.origin;
-    const reason = !origin
-      ? "Origin отсутствует"
-      : origin === "null"
-        ? "Origin равен null"
-        : /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)
-          ? "сервер получил локальный Origin"
-          : "Origin не совпадает";
-    throw new InputError(
-      403,
-      cloud ? "Другой источник запроса · " + reason : "Другой источник запроса",
-    );
-  }
+    req.headers.origin &&
+    !["https://" + req.headers.host, "http://" + req.headers.host].includes(
+      req.headers.origin,
+    )
+  )
+    throw new InputError(403, "Другой источник запроса");
 }
 
 async function input(req, shapes) {
-  checkOrigin(req);
   const data = await readJson(req);
   // Missing case_id retains the original §3.2 HTTP contract.
   const { case_id = TRANSPORT, ...fields } = data;
@@ -86,6 +71,9 @@ async function input(req, shapes) {
   return { ...data, case_id };
 }
 export function createApp(db, provider = { mode: "off" }) {
+  const tunnel = process.env.HYDRO_PRIVATE_TUNNEL === "1";
+  if (tunnel && !cloud) throw Error("Missing Codespaces origin");
+  const protection = cloud && createProtection(cloud, tunnel);
   return createServer(async (req, res) => {
     const send = (
       data,
@@ -96,6 +84,7 @@ export function createApp(db, provider = { mode: "off" }) {
         "Content-Type": type,
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
+        "Cross-Origin-Resource-Policy": "same-origin",
         "Content-Security-Policy":
           "frame-ancestors 'none'; connect-src 'self'; base-uri 'none'",
       });
@@ -112,16 +101,41 @@ export function createApp(db, provider = { mode: "off" }) {
           url.searchParams.getAll("case_id").length !== 1)
       )
         throw new InputError(400, "Проверьте тип задачи");
+      if (req.method === "POST") {
+        if (!protection) checkLocalOrigin(req);
+        else {
+          if (!protection.sameSite(req.headers))
+            throw new InputError(
+              403,
+              "Не подтверждён источник. Откройте порт 3000 в отдельной вкладке и проверьте Sec-Fetch-Site и Origin",
+            );
+          if (path === "/api/session") {
+            const data = await readJson(req);
+            if (data.pageOrigin !== cloud)
+              throw new InputError(
+                403,
+                "Адрес вкладки отличается от настроенного. Откройте приватный порт 3000 через Ports → Open in Browser",
+              );
+            const issued = protection.issue(req.headers.cookie, data.action);
+            if (!issued)
+              throw new InputError(403, "Не удалось подготовить действие");
+            if (issued.setCookie) res.setHeader("Set-Cookie", issued.setCookie);
+            return send({ token: issued.token });
+          }
+          if (!protection.consume(req.headers, path))
+            throw new InputError(
+              403,
+              "Защищённая сессия не подтверждена. Проверьте cookie и обновите страницу",
+            );
+        }
+      }
       if (cloud && req.method === "POST" && path === "/api/origin-check") {
-        // The page hint only distinguishes a wrong tab from a header mismatch.
-        // No database work or transport is reachable on this route.
         const data = await readJson(req);
         if (data.pageOrigin !== cloud)
           throw new InputError(
             403,
             "Адрес вкладки отличается от настроенного. Откройте приватный порт 3000 через Ports → Open in Browser",
           );
-        checkOrigin(req);
         return send({ ok: true });
       }
       if (req.method === "POST" && path === "/api") {

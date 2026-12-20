@@ -2,5 +2,6 @@ services:
   web:
     environment:
       HYDRO_ORIGIN: ${HYDRO_ORIGIN:?Use .devcontainer/start.sh}
+      HYDRO_PRIVATE_TUNNEL: "1"
       DEEPSEEK_MODE: ${DEEPSEEK_MODE:-mock}
       DEEPSEEK_API_KEY:

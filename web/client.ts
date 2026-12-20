@@ -28,18 +28,35 @@ export type View = {
   runs: Run[];
 };
 export const local = location.protocol === "file:";
-export async function request(path: string, body?: object) {
-  const r = await fetch(
-    "/api" + path,
-    body
+async function exchange(path: string, body?: object, token?: string) {
+  const r = await fetch("/api" + path, {
+    mode: "same-origin",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    ...(body
       ? {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { "X-Hydro-CSRF": token } : {}),
+          },
           body: JSON.stringify(body),
         }
-      : {},
-  );
+      : {}),
+  });
   const data = await r.json();
   if (!r.ok) throw Error(data.error || "Запуск недоступен");
   return data;
+}
+
+export async function request(path: string, body?: object, codespaces = false) {
+  if (!codespaces || !body) return exchange(path, body);
+  const { token } = await exchange("/session", {
+    pageOrigin: location.origin,
+    action: "/api" + path,
+  });
+  if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token))
+    throw Error("Защищённая сессия не подтверждена");
+  return exchange(path, body, token);
 }

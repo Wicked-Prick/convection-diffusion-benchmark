@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { ChartDownloads } from "./ChartDownloads";
+import type { Run } from "./client";
+import type { solve } from "./solver";
 function fieldColor(value: number, limit: number) {
   const color = value < 0 ? "#184d91" : "#df4921";
   return (
@@ -89,6 +91,74 @@ export function Field({
     </article>
   );
 }
+export function TransportProfile({
+  result,
+  run,
+}: {
+  result: ReturnType<typeof solve>;
+  run?: Run;
+}) {
+  const { n, t, dt, field, exact } = result;
+  const row = Math.floor(n / 2);
+  const y = (row + 0.5) / n;
+  const section = (a: number[]) => a.slice(row * n, (row + 1) * n);
+  const x = Array.from({ length: n }, (_, i) => (i + 0.5) / n);
+  const model = run?.result?.field;
+  const valid =
+    run?.status === "valid" &&
+    n === 8 &&
+    Array.isArray(model) &&
+    model.length === n * n &&
+    Array.from(model).every(Number.isFinite);
+  const fvm = section(field);
+  const analytical = section(exact);
+  if (valid && run.mode === "live") {
+    const deepseek = section(model);
+    return (
+      <Plot
+        title={`φ(x) · y = ${y} · t = ${t} · Δt = ${dt} · ${n} × ${n} · слот ${run.slot}`}
+        labels={x.map(String)}
+        lines={[
+          ["Аналитика", analytical],
+          ["МКО", fvm],
+          ["DeepSeek", deepseek],
+        ]}
+        report={{
+          id: "transport-profile-live-" + run.slot,
+          csv: [
+            "slot,n,t,dt,x,y,exact,fvm,deepseek",
+            ...x.map((xi, i) =>
+              [
+                run.slot,
+                n,
+                t,
+                dt,
+                xi,
+                y,
+                analytical[i],
+                fvm[i],
+                deepseek[i],
+              ].join(","),
+            ),
+          ].join("\r\n"),
+        }}
+      />
+    );
+  }
+  return (
+    <Plot
+      title={"Сечение при y = " + fmt(y)}
+      labels={x.map(fmt)}
+      lines={[
+        valid && run.mode === "mock"
+          ? ["Заглушка", section(model)]
+          : ["Аналитика", analytical],
+        ["МКО", fvm],
+      ]}
+    />
+  );
+}
+
 export function Plot({
   title,
   lines,
@@ -101,8 +171,10 @@ export function Plot({
   report?: { id: string; csv: string };
 }) {
   const all = lines.flatMap((l) => l[1]),
-    min = report ? 0 : Math.min(...all),
+    min = report ? Math.min(0, ...all) : Math.min(...all),
     max = Math.max(...all);
+  // Distinguish even nearly coincident profiles in the exported figure.
+  const dash = lines.length === 3 ? [undefined, "10 8", "2 4"] : [];
   const x = (i: number) => 86 + (338 * i) / Math.max(1, labels.length - 1);
   return (
     <article>
@@ -133,9 +205,14 @@ export function Plot({
             {lines.map(([name], i) => (
               <g
                 key={name}
-                transform={"translate(" + (120 + i * 120) + " 202)"}
+                transform={`translate(${240 + (i - lines.length / 2) * 120} 202)`}
               >
-                <path d="M0 0h24" stroke={colors[i]} strokeWidth="2.7" />
+                <path
+                  d="M0 0h24"
+                  stroke={colors[i]}
+                  strokeWidth="2.7"
+                  strokeDasharray={dash[i]}
+                />
                 <text x="32" y="4">
                   {name}
                 </text>
@@ -157,6 +234,7 @@ export function Plot({
               fill="none"
               stroke={colors[j]}
               strokeWidth="2.7"
+              strokeDasharray={dash[j]}
               points={a
                 .map(
                   (v, i) =>
@@ -169,12 +247,10 @@ export function Plot({
                 key={i}
                 cx={x(i)}
                 cy={15 + (140 * (max - v)) / (max - min || 1)}
-                r={a.length < 20 ? 3 : 1.6}
+                r={lines.length === 3 ? 4.5 - 1.3 * j : a.length < 20 ? 3 : 1.6}
                 fill={colors[j]}
               >
-                <title>
-                  {labels[i]} · {v}
-                </title>
+                <title>{`${name} · ${labels[i]} · ${v}`}</title>
               </circle>
             ))}
           </g>

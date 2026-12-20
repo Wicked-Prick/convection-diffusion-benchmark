@@ -193,80 +193,194 @@ test("step preview has only a reviewed problem and the actual cell-centre axes",
   assert.throws(() => stepPlan({ n: 10 }));
 });
 
-test("Codespaces restricts live POST to one explicit HTTPS origin behind a proxy", async () => {
-  const origin = "https://demo-3000.app.github.dev";
-  const previous = process.env.HYDRO_ORIGIN;
+import { createProtection } from "./csrf.mjs";
+
+const page = "https://demo-3000.app.github.dev";
+const localHop = "http://localhost:3000";
+const same = { "sec-fetch-site": "same-origin", origin: localHop };
+
+test("proxy opt-in, ticket lifetime, single use, cookie and process binding", () => {
+  let time = 0;
+  const sessions = createProtection(page, true, () => time);
+  const strict = createProtection(page, false);
+  assert.equal(strict.sameSite(same), false);
+  assert.ok(strict.sameSite({ ...same, origin: page }));
+  assert.ok(sessions.sameSite(same));
+  const issue = sessions.issue(undefined, "/api");
+  const cookie = issue.setCookie.split(";")[0];
+  const ticket = { cookie, "x-hydro-csrf": issue.token };
+  assert.equal(strict.consume(ticket, "/api"), false);
+  assert.equal(sessions.consume(ticket, "/api/runs"), false);
+  assert.equal(sessions.consume(ticket, "/api"), true);
+  assert.equal(sessions.consume(ticket, "/api"), false);
+  const next = sessions.issue(cookie, "/api");
+  assert.equal(next.setCookie, undefined);
+  time = 60000;
+  assert.equal(
+    sessions.consume({ cookie, "x-hydro-csrf": next.token }, "/api"),
+    false,
+  );
+  time = 899999;
+  const last = sessions.issue(cookie, "/api");
+  time++;
+  assert.equal(
+    sessions.consume({ cookie, "x-hydro-csrf": last.token }, "/api"),
+    false,
+  );
+  assert.ok(sessions.issue(cookie, "/api").setCookie);
+});
+
+test("Codespaces protects every write even when the private tunnel rewrites Origin", async () => {
+  const before = {
+    HYDRO_ORIGIN: process.env.HYDRO_ORIGIN,
+    HYDRO_PRIVATE_TUNNEL: process.env.HYDRO_PRIVATE_TUNNEL,
+  };
   let server;
+  const touched = [];
   try {
-    process.env.HYDRO_ORIGIN = origin;
+    process.env.HYDRO_ORIGIN = page;
+    process.env.HYDRO_PRIVATE_TUNNEL = "1";
     const { createApp } = await import("./api.mjs?cloud-test");
-    const touched = [];
     const db = Object.assign(() => touched.push("db"), {
       transaction: () => touched.push("reserve"),
     });
+    // No provider credentials, database or upstream. Test only on loopback.
     server = createApp(db, {
       mode: "live",
       send: () => touched.push("network"),
     });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const base = "http://127.0.0.1:" + server.address().port;
-    // This isolated server has no database, credentials or external transport.
-    const post = (path, from, body) =>
+    const post = (path, body, headers = same) =>
       fetch(base + path, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Forwarded-Host": new URL(origin).host,
-          ...(from && { Origin: from }),
-        },
+        headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify(body),
       });
-    for (const [from, reason] of [
-      [undefined, "отсутствует"],
-      ["null", "равен null"],
-      [base, "локальный"],
-      ["http://localhost:3000", "локальный"],
-      [origin + ".example.org", "не совпадает"],
-      [origin.replace("demo", "other"), "не совпадает"],
-      [origin, null],
-    ]) {
-      const probe = await post("/api/origin-check", from, {
-        pageOrigin: origin,
-      });
-      assert.equal(probe.status, reason ? 403 : 200);
-      const report = await probe.json();
-      if (reason) {
-        assert.ok(report.error.includes(reason));
-        assert.doesNotMatch(report.error, /https?:|github\.dev|localhost/);
-      } else assert.deepEqual(report, { ok: true });
-      // Wrong confirmation stops before reservation even for the allowed origin.
-      const response = await post("/api/runs", from, {
-        slot: 1,
-        confirm: "mock-1",
-      });
-      assert.equal(response.status, from === origin ? 409 : 403);
+    const run = "/api/runs",
+      check = "/api/origin-check";
+    const init = { pageOrigin: page, action: run };
+    const issue = async (action, headers = same) => {
+      const res = await post("/api/session", { ...init, action }, headers);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      assert.equal(res.headers.get("access-control-allow-origin"), null);
+      const cookie = res.headers.get("set-cookie");
+      assert.ok(
+        /^__Host-hydro-session=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=900$/.test(
+          cookie,
+        ),
+      );
+      const { token } = await res.json();
+      assert.ok(/^[a-f0-9]{64}$/.test(token) && !cookie.includes(token));
+      return {
+        ...headers,
+        cookie: cookie.split(";")[0],
+        "x-hydro-csrf": token,
+      };
+    };
+    const a = await issue(run);
+    const b = await issue(run);
+    const invalid = [
+      {},
+      { origin: localHop },
+      { "sec-fetch-site": "same-origin" },
+      ...["same-site", "cross-site", "none"].map((site) => ({
+        ...same,
+        "sec-fetch-site": site,
+      })),
+      ...[
+        "null",
+        "http://localhost:3001",
+        page + ".example.org",
+        page.replace("demo", "other"),
+        "https://localhost.example.org",
+      ].map((origin) => ({ ...same, origin })),
+    ];
+    for (const h of invalid) {
+      const headers = {
+        ...h,
+        "x-forwarded-host": new URL(page).host,
+        "x-forwarded-proto": "https",
+        "x-forwarded-origin": page,
+      };
+      const blocked = await post("/api/session", init, headers);
+      assert.equal(blocked.status, 403);
+      assert.equal(blocked.headers.get("set-cookie"), null);
+      assert.equal(
+        (
+          await post(
+            run,
+            { slot: 1, confirm: "mock-1" },
+            { ...headers, cookie: a.cookie, "x-hydro-csrf": a["x-hydro-csrf"] },
+          )
+        ).status,
+        403,
+      );
     }
-    const otherTab = await post("/api/origin-check", origin, {
-      pageOrigin: base,
-    });
-    assert.equal(otherTab.status, 403);
-    assert.match((await otherTab.json()).error, /Адрес вкладки/);
     assert.equal(
-      (await post("/api/origin-check", origin, { slot: 1 })).status,
+      (await post("/api/session", { ...init, pageOrigin: localHop })).status,
+      403,
+    );
+    assert.equal(
+      (await post("/api/session", { ...init, action: "/other" })).status,
       403,
     );
     assert.equal(
       (
-        await post("/api/origin-check", origin, {
-          pageOrigin: "a".repeat(1025),
+        await post("/api/session", init, {
+          ...same,
+          "content-type": "text/plain",
         })
       ).status,
+      415,
+    );
+    assert.equal(
+      (await post("/api/session", { pageOrigin: "a".repeat(1025) })).status,
       413,
     );
+    for (const path of [check, run, "/api"]) {
+      for (const headers of [
+        same,
+        { ...same, origin: page },
+        { ...same, cookie: a.cookie },
+        { ...same, "x-hydro-csrf": a["x-hydro-csrf"] },
+        { ...a, cookie: b.cookie },
+        { ...a, cookie: a.cookie + "; " + b.cookie },
+        { ...a, "x-hydro-csrf": "0".repeat(64) },
+      ]) {
+        assert.equal((await post(path, {}, headers)).status, 403);
+      }
+    }
+    const probe = await issue(check);
+    assert.equal((await post(run, {}, probe)).status, 403);
+    const ok = await post(check, { pageOrigin: page }, probe);
+    assert.deepEqual(await ok.json(), { ok: true });
+    assert.equal((await post(check, { pageOrigin: page }, probe)).status, 403);
+    assert.equal(
+      (
+        await post(
+          check,
+          { pageOrigin: page },
+          await issue(check, { ...same, origin: page }),
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await post(check, { pageOrigin: localHop }, await issue(check))).status,
+      403,
+    );
+    // With a valid ticket only one request reaches the mismatched mode confirmation.
+    const responses = await Promise.all(
+      [1, 2].map(() => post(run, { slot: 1, confirm: "mock-1" }, a)),
+    );
+    assert.deepEqual(responses.map((r) => r.status).sort(), [403, 409]);
     assert.deepEqual(touched, []);
   } finally {
     server?.close();
-    if (previous === undefined) delete process.env.HYDRO_ORIGIN;
-    else process.env.HYDRO_ORIGIN = previous;
+    for (const [k, v] of Object.entries(before))
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
   }
 });

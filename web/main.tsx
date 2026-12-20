@@ -3,7 +3,7 @@ import { solveStep } from "./step";
 import { StepPlan, StepProfile } from "./StepView";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Field, Plot, fmt } from "./charts";
+import { Field, Plot, TransportProfile, fmt } from "./charts";
 import { solve } from "./solver";
 import {
   local,
@@ -115,6 +115,7 @@ function Experiment({
               step
                 ? { case_id: caseId, n }
                 : { case_id: caseId, n, dt, t: Number(t) },
+              codespaces,
             )
           ).id;
         const data = await request(
@@ -172,9 +173,13 @@ function Experiment({
     msg("");
     setOriginStatus("");
     try {
-      const data = await request("/origin-check", {
-        pageOrigin: location.origin,
-      });
+      const data = await request(
+        "/origin-check",
+        {
+          pageOrigin: location.origin,
+        },
+        codespaces,
+      );
       if (data.ok !== true) throw Error("Проверка не подтверждена");
       setOriginStatus("Источник подтверждён. Проверка не расходует слот.");
       return true;
@@ -215,11 +220,15 @@ function Experiment({
     setOriginStatus("");
     let warning = "";
     try {
-      const data = await request("/runs", {
-        case_id: caseId,
-        slot,
-        confirm: mode + "-" + slot,
-      });
+      const data = await request(
+        "/runs",
+        {
+          case_id: caseId,
+          slot,
+          confirm: mode + "-" + slot,
+        },
+        codespaces,
+      );
       if (data.status !== "valid")
         warning = "Слот " + slot + " · " + data.status + ". Повтор отключён.";
     } catch (e) {
@@ -236,8 +245,6 @@ function Experiment({
   const second = model?.field || s.exact;
   const err = s.field.map((v, i) => Math.abs(v - second[i]));
   const limit = Math.max(...s.field.map(Math.abs), ...second.map(Math.abs));
-  const section = (a: number[]) =>
-    a.slice((s.n * s.n) / 2, (s.n * s.n) / 2 + s.n);
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const changed = n !== s.n || (!step && (dt !== s.dt || Number(t) !== s.t));
   function download() {
@@ -641,14 +648,7 @@ function Experiment({
             <StepProfile />
           ) : (
             <div className="charts">
-              <Plot
-                title={"Сечение при y = " + fmt(0.5 + 0.5 / s.n)}
-                labels={section(s.field).map((_, i) => fmt((i + 0.5) / s.n))}
-                lines={[
-                  [model ? source : "Аналитика", section(second)],
-                  ["МКО", section(s.field)],
-                ]}
-              />
+              <TransportProfile result={s} run={run} />
               <Plot
                 title="Ошибка МКО по времени"
                 lines={[
