@@ -17,44 +17,7 @@ export function solve(n: number, dt: number, t: number) {
     Math.abs(steps * dt - t) > 1e-12
   )
     throw Error("Проверьте сетку и кратность времени шагу");
-  const h = 1 / n,
-    m = n * n,
-    mass = (h * h) / dt,
-    w = 2 * n + 1;
-  const a = new Float64Array(m * w),
-    source = new Float64Array(m),
-    slope = new Float64Array(m);
-  const initial = new Float64Array(m);
-  for (let p = 0; p < m; p++) {
-    const i = p % n,
-      j = Math.floor(p / n),
-      x = (i + 0.5) * h,
-      y = (j + 0.5) * h,
-      k = p * w + n;
-    initial[p] = x * x - y * y;
-    a[k] = mass;
-    source[p] = -h * h;
-    function face(offset: number, F: number, boundary: boolean, value: number) {
-      a[k] += F;
-      if (boundary && offset > 0) {
-        source[p] += h * (1 - F / 2) * value;
-        return;
-      }
-      const D = boundary ? 2 : 1;
-      // Power_law::acof from convect_diff.cpp for positive conductance
-      const c =
-        D * Math.max(0, 1 - 0.1 * Math.abs(F / D)) ** 5 + Math.max(-F, 0);
-      a[k] += c;
-      if (boundary) {
-        source[p] += c * value;
-        slope[p] -= c;
-      } else a[k + offset] = -c;
-    }
-    face(-1, -y * h, i === 0, -y * y);
-    face(1, y * h, i === n - 1, 2);
-    face(-n, -x * h, j === 0, x * x);
-    face(n, x * h, j === n - 1, -2);
-  }
+  const { m, w, mass, a, source, slope, initial } = assemble(n, dt);
   // Banded LU without pivoting (strict diagonal dominance).
   for (let p = 0; p < m; p++) {
     const k = p * w + n,
@@ -99,4 +62,49 @@ export function solve(n: number, dt: number, t: number) {
     history,
     ...history.at(-1)!,
   };
+}
+
+// Public for verification of the unfactored band matrix, including the 4² control.
+export function assemble(n: number, dt: number) {
+  if (![4, 8, 16, 32, 64].includes(n) || !Number.isFinite(dt) || dt <= 0)
+    throw RangeError("grid");
+  const h = 1 / n,
+    m = n * n,
+    mass = (h * h) / dt,
+    w = 2 * n + 1;
+  const a = new Float64Array(m * w),
+    source = new Float64Array(m),
+    slope = new Float64Array(m);
+  const initial = new Float64Array(m);
+  for (let p = 0; p < m; p++) {
+    const i = p % n,
+      j = Math.floor(p / n),
+      x = (i + 0.5) * h,
+      y = (j + 0.5) * h,
+      k = p * w + n;
+    initial[p] = x * x - y * y;
+    a[k] = mass;
+    source[p] = -h * h;
+    function face(offset: number, F: number, boundary: boolean, value: number) {
+      a[k] += F;
+      if (boundary && offset > 0) {
+        source[p] += h * (1 - F / 2) * value;
+        return;
+      }
+      const D = boundary ? 2 : 1;
+      // Power_law::acof from convect_diff.cpp for positive conductance
+      const c =
+        D * Math.max(0, 1 - 0.1 * Math.abs(F / D)) ** 5 + Math.max(-F, 0);
+      a[k] += c;
+      if (boundary) {
+        source[p] += c * value;
+        slope[p] -= c;
+      } else a[k + offset] = -c;
+    }
+    face(-1, -y * h, i === 0, -y * y);
+    face(1, y * h, i === n - 1, 2);
+    face(-n, -x * h, j === 0, x * x);
+    face(n, x * h, j === n - 1, -2);
+  }
+  return { m, w, mass, a, source, slope, initial };
 }
