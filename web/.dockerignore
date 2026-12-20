@@ -7,3 +7,11 @@
 !package*.json
 !tsconfig.json
 !migrations/
+!refinement/
+refinement/*
+!refinement/study.py
+!refinement/sample-plan.mjs
+!refinement/sample-score.mjs
+!refinement/sample.test.mjs
+!refinement/method-check.mjs
+!refinement/method.test.mjs

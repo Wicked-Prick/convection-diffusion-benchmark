@@ -1,5 +1,11 @@
 import { STEP, TRANSPORT } from "./cases.ts";
 import { createProtection } from "./csrf.mjs";
+import {
+  sampleIds,
+  samplePage,
+  attemptSample,
+  loadProfiles,
+} from "./samples.mjs";
 import { attempt } from "./series.mjs";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -73,6 +79,13 @@ async function input(req, shapes) {
 export function createApp(db, provider = { mode: "off" }) {
   const tunnel = process.env.HYDRO_PRIVATE_TUNNEL === "1";
   if (tunnel && !cloud) throw Error("Missing Codespaces origin");
+  const samples = process.env.HYDRO_SAMPLES === "1";
+  if (
+    samples &&
+    (!cloud || !tunnel || !["mock", "live"].includes(provider.mode))
+  )
+    throw Error("Sample mode requires the private Codespaces deployment");
+  const profiles = samples ? loadProfiles() : null;
   const protection = cloud && createProtection(cloud, tunnel);
   return createServer(async (req, res) => {
     const send = (
@@ -147,7 +160,41 @@ export function createApp(db, provider = { mode: "off" }) {
           case_id === STEP ? await saveStep(db, n) : await save(db, n, dt, t);
         return send({ id }, 201);
       }
+      if (
+        samples &&
+        req.method === "GET" &&
+        path === "/api/samples" &&
+        requestedCase
+      )
+        return send(await samplePage(db, provider.mode, requestedCase));
+      if (samples && req.method === "GET" && path.startsWith("/api/samples/")) {
+        const sample_id = path.slice("/api/samples/".length);
+        if (!sampleIds.includes(sample_id)) return send({}, 404);
+        const row = await db("sample_runs")
+          .where({ mode: provider.mode, sample_id })
+          .first();
+        if (!row) return send({}, 404);
+        res.setHeader(
+          "Content-Disposition",
+          'attachment; filename="' + sample_id + '.json"',
+        );
+        return send({ ...row, scope: "Выборка, не полное поле" });
+      }
+      if (req.method === "POST" && path === "/api/samples") {
+        if (!samples) throw new InputError(403, "Выборочные опыты отключены");
+        const data = await readJson(req);
+        const { sample_id, confirm } = data;
+        if (Object.keys(data).length !== 2 || !sampleIds.includes(sample_id))
+          throw new InputError(400, "Проверьте идентификатор выборки");
+        if (confirm !== provider.mode + "-" + sample_id)
+          throw new InputError(409, "Подтвердите режим и выборку");
+        const row = await attemptSample(db, provider, sample_id, profiles);
+        if (!row) throw new InputError(409, "Эта попытка уже занята");
+        return send(row, 201);
+      }
       if (req.method === "POST" && path === "/api/runs") {
+        if (samples)
+          throw new InputError(403, "В этом режиме доступны только выборки");
         const { slot, confirm } = await input(req, {
           [TRANSPORT]: ["slot", "confirm"],
         });
@@ -217,7 +264,8 @@ export function createApp(db, provider = { mode: "off" }) {
           case_id,
           convergence: case_id === STEP ? [] : convergence,
           codespaces: Boolean(cloud),
-          mode: case_id === STEP ? "off" : provider.mode,
+          sampleMode: samples ? provider.mode : "off",
+          mode: samples || case_id === STEP ? "off" : provider.mode,
           runs,
         });
       }

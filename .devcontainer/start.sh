@@ -6,9 +6,13 @@ cd "$(dirname "$0")/../web"
   { echo 'Expected a GitHub Codespace on app.github.dev' >&2; exit 1; }
 export HYDRO_ORIGIN="https://${CODESPACE_NAME}-3000.app.github.dev"
 export DEEPSEEK_MODE=mock
+extra=()
 case "${1:-mock}" in
-  mock) unset DEEPSEEK_API_KEY ;;
-  live)
+  samples-mock|samples-live) extra=(-f compose.samples.yaml) ;;
+esac
+case "${1:-mock}" in
+  mock|samples-mock) unset DEEPSEEK_API_KEY ;;
+  live|samples-live)
     : "${DEEPSEEK_API_KEY:?Set the user Codespaces secret first}"
     [[ -n ${DEEPSEEK_API_KEY//[[:space:]]/} ]] || exit 1
     gh codespace ports visibility 3000:private -c "$CODESPACE_NAME" ||
@@ -17,5 +21,5 @@ case "${1:-mock}" in
   *) exit 2 ;;
 esac
 for i in {1..30}; do docker info >/dev/null 2>&1 && break; sleep 1; done
-docker compose --env-file /dev/null -p hydro-codespaces -f compose.yaml -f compose.codespaces.yaml up --build -d --wait
-echo "Hydro ($DEEPSEEK_MODE) — $HYDRO_ORIGIN"
+docker compose --env-file /dev/null -p hydro-codespaces -f compose.yaml -f compose.codespaces.yaml "${extra[@]}" up --build -d --wait
+echo "Hydro (${1:-mock}) — $HYDRO_ORIGIN"

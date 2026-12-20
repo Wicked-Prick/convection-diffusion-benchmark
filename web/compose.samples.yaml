@@ -1,0 +1,7 @@
+# Applied only by the two explicit samples-* modes in .devcontainer/start.sh.
+services:
+  web:
+    build:
+      target: samples
+    environment:
+      HYDRO_SAMPLES: "1"

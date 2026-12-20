@@ -1,3 +1,4 @@
+import { SamplePanel } from "./SamplePanel";
 import { STEP, TRANSPORT, stepGrids, type CaseId } from "./cases";
 import { solveStep } from "./step";
 import { StepPlan, StepProfile } from "./StepView";
@@ -55,6 +56,7 @@ function Experiment({
   const [curve, setCurve] = useState(localCurve);
   const [codespaces, setCodespaces] = useState(false);
   const [originStatus, setOriginStatus] = useState("");
+  const [sampleMode, setSampleMode] = useState<Mode>("off");
   const [mode, setMode] = useState<Mode>("off");
   const [runs, setRuns] = useState<Run[]>([]),
     [slot, setSlot] = useState(0);
@@ -125,6 +127,7 @@ function Experiment({
         setTotal(data.total);
         setCodespaces(data.codespaces === true);
         setMode(data.mode);
+        setSampleMode(data.sampleMode ?? "off");
         setRuns(data.runs);
         setCurve(data.convergence);
         id ??= data.items[0]?.id;
@@ -407,8 +410,15 @@ function Experiment({
           )}
         </article>
       )}
-      {tab === "series" && step && <StepPlan n={n} />}
-      {tab === "series" && !step && (
+      {tab === "series" && sampleMode !== "off" && (
+        <SamplePanel
+          caseId={caseId}
+          codespaces={codespaces}
+          mode={sampleMode}
+        />
+      )}
+      {tab === "series" && sampleMode === "off" && step && <StepPlan n={n} />}
+      {tab === "series" && sampleMode === "off" && !step && (
         <article>
           <div className="bar">
             <h2>

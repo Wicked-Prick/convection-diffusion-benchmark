@@ -5,7 +5,12 @@ import { randomBytes } from "node:crypto";
 const cookieName = "__Host-hydro-session";
 const lifetime = 900_000;
 const ticketLifetime = 60_000;
-const actions = new Set(["/api", "/api/origin-check", "/api/runs"]);
+const actions = new Set([
+  "/api",
+  "/api/origin-check",
+  "/api/runs",
+  "/api/samples",
+]);
 const fresh = () => randomBytes(32).toString("hex");
 const loopback = new Set();
 for (const scheme of ["http:", "https:"])
