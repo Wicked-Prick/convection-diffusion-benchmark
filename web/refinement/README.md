@@ -47,3 +47,19 @@ node --test refinement/sample.test.mjs refinement/method.test.mjs
 ```
 
 Для интеграционной проверки в изолированной локальной БД контейнера samples-mock выполните `node --test sample-integration.mjs`. Тесты создают временные схемы и используют локальный имитатор транспорта.
+
+## Графики без сети
+
+Из каталога `web` установите зависимости. Нужен Chromium в PATH или установленный через Playwright. Выполняйте команды с приватной папкой вне репозитория. Первый аргумент `render.py` указывает на сохранённый полный экспорт исходного пилота 8 × 8.
+
+```bash
+npm ci --no-audit --no-fund
+python -m pip install playwright==1.62.0
+python -m playwright install chromium
+python refinement/render.py "$HOME/hydro-data/slot-01.json" "$HOME/hydro-data/profiles.csv"
+python refinement/fields.py "$HOME/hydro-data"
+```
+
+Для построения нужны соседние `profiles.csv` и `metrics.csv` от одного прогона `study.py`. Компонент `ChartDownloads` стенда выгружает PNG, SVG и CSV для каждого из шести сечений и общего графика ошибок по полю. Карты `field-*.png` строятся по файлам NumPy после расчёта с `--fields`. При построении браузер работает без сети.
+
+Чтобы нанести новые точки, передайте в `render.py` дополнительный аргумент `--samples-dir "$HOME/hydro-data/answers"`. Для каждого доступного ответа поместите в папку экспорт с именем `<sample_id>.json`. Учитываются только проверенные выгрузки live. При отсутствии файла соответствующая серия остаётся пустой. Значения между точками модели не интерполируются. Новый экспорт графиков заменяет одноимённые файлы в папке с профилями.
