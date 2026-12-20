@@ -16,6 +16,13 @@ class InputError extends Error {
     this.status = status;
   }
 }
+const cloud = process.env.HYDRO_ORIGIN;
+if (
+  cloud !== undefined &&
+  !/^https:\/\/[a-z0-9-]+-3000\.app\.github\.dev$/.test(cloud)
+)
+  throw Error("Invalid Codespaces origin");
+
 async function input(req, shapes) {
   if (
     req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !==
@@ -23,10 +30,12 @@ async function input(req, shapes) {
   )
     throw new InputError(415, "Требуется JSON");
   if (
-    req.headers.origin &&
-    !["https://" + req.headers.host, "http://" + req.headers.host].includes(
-      req.headers.origin,
-    )
+    cloud
+      ? req.headers.origin !== cloud
+      : req.headers.origin &&
+        !["https://" + req.headers.host, "http://" + req.headers.host].includes(
+          req.headers.origin,
+        )
   )
     throw new InputError(403, "Другой источник запроса");
   const chunks = [];
@@ -100,6 +109,7 @@ export function createApp(db, provider = { mode: "off" }) {
           throw new InputError(403, "Запуск отключён");
         if (
           provider.mode === "live" &&
+          !cloud &&
           (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(
             req.headers.host,
           ) ||
