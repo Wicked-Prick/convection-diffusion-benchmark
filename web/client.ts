@@ -27,7 +27,8 @@ export type View = {
   result: ReturnType<typeof solve> | ReturnType<typeof solveStep>;
   runs: Run[];
 };
-export const local = location.protocol === "file:";
+export const standalone = document.getElementById("offline-study")?.textContent;
+export const local = Boolean(standalone) || location.protocol === "file:";
 async function exchange(path: string, body?: object, token?: string) {
   const r = await fetch("/api" + path, {
     mode: "same-origin",

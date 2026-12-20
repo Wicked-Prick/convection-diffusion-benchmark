@@ -307,3 +307,44 @@ button:disabled {
   max-width: 870px;
   margin: auto;
 }
+.hotspot article,
+.hotspot .metrics,
+.hotspot details {
+  margin-top: 14px;
+}
+.hotspot section {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hotspot a {
+  color: #006962;
+}
+.hotspot table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  color: #153942;
+  margin-top: 12px;
+}
+.hotspot td,
+.hotspot th {
+  padding: 7px 3px;
+  border-bottom: 1px solid #e1e8e6;
+}
+.hotspot tr > :first-child {
+  text-align: left;
+}
+.hotspot button:not(.link) {
+  height: auto;
+  min-height: 44px;
+}
+@media (max-width: 550px) {
+  .hotspot table {
+    font-size: clamp(10px, 3.1vw, 14px);
+    table-layout: fixed;
+    overflow-wrap: anywhere;
+  }
+  .hotspot table small {
+    font-size: inherit;
+  }
+}

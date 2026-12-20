@@ -1,3 +1,4 @@
+import { Hotspot } from "./hotspot/Hotspot";
 import { SamplePanel } from "./SamplePanel";
 import { STEP, TRANSPORT, stepGrids, type CaseId } from "./cases";
 import { solveStep } from "./step";
@@ -8,6 +9,7 @@ import { Field, Plot, TransportProfile, fmt } from "./charts";
 import { solve } from "./solver";
 import {
   local,
+  standalone,
   request,
   type Mode,
   type Item,
@@ -26,8 +28,67 @@ const localCurve = local
   : [];
 const pageSize = 10;
 const time = (slot: number) => [0.05, 0.1, 0.25][Math.floor((slot - 1) / 3)];
+type Selection = CaseId | "hotspot-v1";
+function Selector({
+  caseId,
+  choose,
+  busy,
+}: {
+  caseId: Selection;
+  choose: (id: Selection) => void;
+  busy: boolean;
+}) {
+  return (
+    <>
+      <header>
+        <b>
+          <svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true">
+            <rect width="34" height="34" rx="9" fill="#006962" />
+            <path
+              d="M5 15Q10 7 17 13T29 11M5 21Q10 13 17 19T29 17M5 27Q10 19 17 25T29 23"
+              stroke="white"
+              fill="none"
+              strokeWidth="2"
+            />
+          </svg>
+          Лаборатория переноса
+        </b>
+        <span>
+          {standalone
+            ? "Численное демо"
+            : local
+              ? "Локальная история"
+              : "PostgreSQL 15"}
+        </span>
+      </header>
+      <label className="case-select">
+        Задача
+        <select
+          disabled={busy}
+          value={caseId}
+          onChange={(e) => choose(e.target.value as Selection)}
+        >
+          <option value={STEP}>§ 3.1 · Ступенька 0/100</option>
+          <option value={TRANSPORT}>§ 3.2 · Конвекция и диффузия</option>
+          {(!local || standalone) && (
+            <option value="hotspot-v1">3 · Горячее пятно</option>
+          )}
+        </select>
+      </label>
+    </>
+  );
+}
 function App() {
-  const [caseId, choose] = useState<CaseId>(STEP);
+  const [caseId, choose] = useState<Selection>(
+    standalone ? "hotspot-v1" : STEP,
+  );
+  if (caseId === "hotspot-v1")
+    return (
+      <main>
+        <Selector caseId={caseId} choose={choose} busy={false} />
+        <Hotspot />
+      </main>
+    );
   return <Experiment key={caseId} caseId={caseId} choose={choose} />;
 }
 function Experiment({
@@ -35,7 +96,7 @@ function Experiment({
   choose,
 }: {
   caseId: CaseId;
-  choose: (id: CaseId) => void;
+  choose: (id: Selection) => void;
 }) {
   const step = caseId === STEP;
   const preview = previews[caseId];
@@ -273,32 +334,7 @@ function Experiment({
   }
   return (
     <main>
-      <header>
-        <b>
-          <svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true">
-            <rect width="34" height="34" rx="9" fill="#006962" />
-            <path
-              d="M5 15Q10 7 17 13T29 11M5 21Q10 13 17 19T29 17M5 27Q10 19 17 25T29 23"
-              stroke="white"
-              fill="none"
-              strokeWidth="2"
-            />
-          </svg>
-          Лаборатория переноса
-        </b>
-        <span>{local ? "Локальная история" : "PostgreSQL 15"}</span>
-      </header>
-      <label className="case-select">
-        Задача
-        <select
-          disabled={busy}
-          value={caseId}
-          onChange={(e) => choose(e.target.value as CaseId)}
-        >
-          <option value={STEP}>§ 3.1 · Ступенька 0/100</option>
-          <option value={TRANSPORT}>§ 3.2 · Конвекция и диффузия</option>
-        </select>
-      </label>
+      <Selector caseId={caseId} choose={choose} busy={busy} />
       <h1>{step ? "Чистая конвекция" : "Конвекция и диффузия"}</h1>
       {step ? (
         <details>
