@@ -1,3 +1,5 @@
+import { STEP, TRANSPORT } from "./cases.ts";
+import { solveStep } from "./step.ts";
 import knex from "knex";
 import { readdir, readFile } from "node:fs/promises";
 import { solve } from "./solver.ts";
@@ -22,9 +24,15 @@ export async function migrate(db) {
   });
 }
 export async function save(db, n, dt, t) {
-  const result = solve(n, dt, t);
+  return insertExperiment(db, TRANSPORT, solve(n, dt, t));
+}
+export async function saveStep(db, n) {
+  return insertExperiment(db, STEP, solveStep(n));
+}
+async function insertExperiment(db, case_id, result) {
+  const { n, dt, t } = result;
   const [row] = await db("experiments")
-    .insert({ n, dt, t, result })
+    .insert({ case_id, n, dt, t, result })
     .returning("id");
   return row.id;
 }

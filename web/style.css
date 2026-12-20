@@ -273,3 +273,37 @@ button:disabled {
     font-size: 17px;
   }
 }
+.case-select {
+  max-width: 420px;
+  margin-top: 18px;
+  display: block;
+}
+.case-select select {
+  color: #183e46;
+  font-weight: 600;
+}
+.plan {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #f3f6f5;
+  padding: 14px;
+  line-height: 1.55;
+  font-size: 14px;
+}
+.downloads {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.downloads small {
+  margin-right: 6px;
+}
+.profile-section {
+  margin-top: 16px;
+}
+.profile-section svg {
+  max-width: 870px;
+  margin: auto;
+}

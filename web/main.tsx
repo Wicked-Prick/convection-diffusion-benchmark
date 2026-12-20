@@ -1,3 +1,6 @@
+import { STEP, TRANSPORT, stepGrids, type CaseId } from "./cases";
+import { solveStep } from "./step";
+import { StepPlan, StepProfile } from "./StepView";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Field, Plot, fmt } from "./charts";
@@ -13,15 +16,39 @@ import {
 import "./style.css";
 
 const grids = [8, 16, 32, 64];
-const preview = solve(16, 0.005, 0.25);
-const localCurve = local ? grids.map((n) => solve(n, 0.005, 0.25).rmse) : [];
+const previews = { [STEP]: solveStep(10), [TRANSPORT]: solve(16, 0.005, 0.25) };
+const localCurve = local
+  ? grids.map((n) => {
+      const { rmse, max } = solve(n, 0.005, 0.25);
+      return { n, rmse, max };
+    })
+  : [];
 const pageSize = 10;
 const time = (slot: number) => [0.05, 0.1, 0.25][Math.floor((slot - 1) / 3)];
 function App() {
+  const [caseId, choose] = useState<CaseId>(STEP);
+  return <Experiment key={caseId} caseId={caseId} choose={choose} />;
+}
+function Experiment({
+  caseId,
+  choose,
+}: {
+  caseId: CaseId;
+  choose: (id: CaseId) => void;
+}) {
+  const step = caseId === STEP;
+  const preview = previews[caseId];
+  const historyKey = step ? "hydro-step-v1" : "hydro-v1";
+  const recordPrefix = step ? "step-exp-" : "exp-";
   const [n, setN] = useState(preview.n),
-    [dt, setDt] = useState(preview.dt),
-    [t, setT] = useState(String(preview.t));
-  const [view, setView] = useState<View>({ id: 0, result: preview, runs: [] });
+    [dt, setDt] = useState(preview.dt ?? 0.005),
+    [t, setT] = useState(String(preview.t ?? 0.25));
+  const [view, setView] = useState<View>({
+    id: 0,
+    case_id: caseId,
+    result: preview,
+    runs: [],
+  });
   const [items, setItems] = useState<Item[]>([]),
     [page, setPage] = useState(1),
     [total, setTotal] = useState(0);
@@ -47,23 +74,27 @@ function App() {
     try {
       let selected: View | undefined;
       if (local) {
-        let list: Item[] = JSON.parse(localStorage.getItem("hydro-v1") || "[]");
+        let list: Item[] = JSON.parse(localStorage.getItem(historyKey) || "[]");
+        list = list
+          .map((i) => ({ ...i, case_id: i.case_id ?? TRANSPORT }))
+          .filter((i) => i.case_id === caseId);
         if (save) {
-          const result = solve(n, dt, Number(t));
+          const result = step ? solveStep(n) : solve(n, dt, Number(t));
           id = Date.now();
           const record = {
             id,
             n,
-            dt,
-            t: Number(t),
+            case_id: caseId,
+            dt: result.dt,
+            t: result.t,
             created: new Date().toISOString(),
           };
           list = [record, ...list];
           localStorage.setItem(
-            "exp-" + id,
+            recordPrefix + id,
             JSON.stringify({ ...record, result, runs: [] }),
           );
-          localStorage.setItem("hydro-v1", JSON.stringify(list));
+          localStorage.setItem(historyKey, JSON.stringify(list));
         }
         setItems(
           list.slice((targetPage - 1) * pageSize, targetPage * pageSize),
@@ -71,26 +102,49 @@ function App() {
         setTotal(list.length);
         id ??= list[0]?.id;
         if (id && !onlyList)
-          selected = JSON.parse(localStorage.getItem("exp-" + id) || "null");
+          selected = JSON.parse(
+            localStorage.getItem(recordPrefix + id) || "null",
+          );
       } else {
-        if (save) id = (await request("", { n, dt, t: Number(t) })).id;
-        const data = await request("?page=" + targetPage);
+        if (save)
+          id = (
+            await request(
+              "",
+              step
+                ? { case_id: caseId, n }
+                : { case_id: caseId, n, dt, t: Number(t) },
+            )
+          ).id;
+        const data = await request(
+          "?case_id=" + caseId + "&page=" + targetPage,
+        );
         setItems(data.items);
         setTotal(data.total);
         setMode(data.mode);
         setRuns(data.runs);
-        setCurve(data.convergence.map((v: { rmse: number }) => v.rmse));
+        setCurve(data.convergence);
         id ??= data.items[0]?.id;
-        if (id && !onlyList) selected = await request("/" + id);
+        if (id && !onlyList)
+          selected = await request("/" + id + "?case_id=" + caseId);
       }
       setPage(targetPage);
       if (selected) {
+        // Only the original local format predates case_id.
+        if (local && selected.case_id === undefined)
+          selected.case_id = TRANSPORT;
+        if (
+          selected.case_id !== caseId ||
+          step !== Object.hasOwn(selected.result, "section")
+        )
+          throw Error("Сохранена другая задача");
         setView(selected);
         setSlot(requestedSlot);
         show("calc");
         setN(selected.result.n);
-        setDt(selected.result.dt);
-        setT(String(selected.result.t));
+        if (selected.result.dt !== null) {
+          setDt(selected.result.dt);
+          setT(String(selected.result.t));
+        }
       }
     } catch (e) {
       msg(e instanceof Error ? e.message : "Не удалось загрузить расчёт");
@@ -109,7 +163,12 @@ function App() {
   const active = runs.filter((r) => r.mode === mode);
   const completed = active.filter((r) => r.status !== "pending");
   async function launch(slot: number) {
-    if (lock.current || mode === "off" || active.some((r) => r.slot === slot))
+    if (
+      step ||
+      lock.current ||
+      mode === "off" ||
+      active.some((r) => r.slot === slot)
+    )
       return;
     if (
       !window.confirm(
@@ -127,7 +186,11 @@ function App() {
     msg("");
     let warning = "";
     try {
-      const data = await request("/runs", { slot, confirm: mode + "-" + slot });
+      const data = await request("/runs", {
+        case_id: caseId,
+        slot,
+        confirm: mode + "-" + slot,
+      });
       if (data.status !== "valid")
         warning = "Слот " + slot + " · " + data.status + ". Повтор отключён.";
     } catch (e) {
@@ -147,7 +210,7 @@ function App() {
   const section = (a: number[]) =>
     a.slice((s.n * s.n) / 2, (s.n * s.n) / 2 + s.n);
   const pages = Math.max(1, Math.ceil(total / pageSize));
-  const changed = n !== s.n || dt !== s.dt || Number(t) !== s.t;
+  const changed = n !== s.n || (!step && (dt !== s.dt || Number(t) !== s.t));
   function download() {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(
@@ -157,7 +220,9 @@ function App() {
             ...view,
             selectedSlot: slot || null,
             ordering: "iy*n+ix",
-            scheme: "power-law / backward Euler / cell centres",
+            scheme: step
+              ? "steady upwind / pure convection / cell centres"
+              : "power-law / backward Euler / cell centres",
           }),
         ],
         { type: "application/json" },
@@ -184,16 +249,49 @@ function App() {
         </b>
         <span>{local ? "Локальная история" : "PostgreSQL 15"}</span>
       </header>
-      <h1>Конвекция и диффузия</h1>
-      <details>
-        <summary>∂φ/∂t + y ∂φ/∂x + x ∂φ/∂y = Δφ − 1　·　Условия задачи</summary>
-        <p>
-          Единичный квадрат, скорость (y, x). При t = 0 поле φ = x² − y². Слева
-          φ = −t − y², снизу φ = x² − t. Справа ∂φ/∂x = 2, сверху ∂φ/∂y = −2.
-          Точное решение φ = x² − y² − t.
-        </p>
-        Метод контрольного объёма · Степенная схема Патанкара · Неявный Эйлер
-      </details>
+      <label className="case-select">
+        Задача
+        <select
+          disabled={busy}
+          value={caseId}
+          onChange={(e) => choose(e.target.value as CaseId)}
+        >
+          <option value={STEP}>§ 3.1 · Ступенька 0/100</option>
+          <option value={TRANSPORT}>§ 3.2 · Конвекция и диффузия</option>
+        </select>
+      </label>
+      <h1>{step ? "Чистая конвекция" : "Конвекция и диффузия"}</h1>
+      {step ? (
+        <details>
+          <summary>2 ∂φ/∂x + 2 ∂φ/∂y = 0　·　Установившийся баланс</summary>
+          <p>
+            Единичный квадрат. Скорость (2, 2) м/с. На входе φ = 100 слева и 0
+            снизу. Верхний и правый края — выходы с точными следами 100 и 0. На
+            концах диагонали (0, 0) и (1, 1) задано 50.
+          </p>
+          <p>
+            При y &gt; x точное значение равно 100, при y &lt; x — 0. На линии
+            разрыва принимаем 50. Метод контрольного объёма с противоточным
+            потоком при нулевой диффузии.
+          </p>
+          <p>
+            В § 3.1 ВКР указаны t = 10 и Δt = 0,001 без начального поля. Здесь
+            решается стационарная задача. Ошибки рассчитаны заново.
+          </p>
+        </details>
+      ) : (
+        <details>
+          <summary>
+            ∂φ/∂t + y ∂φ/∂x + x ∂φ/∂y = Δφ − 1　·　Условия задачи
+          </summary>
+          <p>
+            Единичный квадрат, скорость (y, x). При t = 0 поле φ = x² − y².
+            Слева φ = −t − y², снизу φ = x² − t. Справа ∂φ/∂x = 2, сверху ∂φ/∂y
+            = −2. Точное решение φ = x² − y² − t.
+          </p>
+          Метод контрольного объёма · Степенная схема Патанкара · Неявный Эйлер
+        </details>
+      )}
       <nav>
         {[
           ["calc", "Расчёт"],
@@ -207,7 +305,8 @@ function App() {
             onClick={() => {
               show(key);
               msg("");
-              if (key !== "calc") void load(undefined, false, 0, 1, true);
+              if (key === "history" || (key === "series" && !step))
+                void load(undefined, false, 0, 1, true);
             }}
           >
             {title}
@@ -218,7 +317,7 @@ function App() {
       {tab === "history" && (
         <article>
           <div className="bar">
-            <h2>Сохранённые расчёты</h2>
+            <h2>Сохранённые расчёты · {step ? "§ 3.1" : "§ 3.2"}</h2>
             <button
               className="link"
               disabled={busy}
@@ -239,7 +338,13 @@ function App() {
                 № {i.id}　 {i.n} × {i.n}
               </strong>
               <span>
-                t = {i.t} · Δt = {i.dt}
+                {i.case_id === STEP ? (
+                  "Ступенька · стационарно"
+                ) : (
+                  <>
+                    t = {i.t} · Δt = {i.dt}
+                  </>
+                )}
               </span>
               <small>{new Date(i.created).toLocaleString("ru")}</small>
               <b>Открыть →</b>
@@ -266,7 +371,8 @@ function App() {
           )}
         </article>
       )}
-      {tab === "series" && (
+      {tab === "series" && step && <StepPlan n={n} />}
+      {tab === "series" && !step && (
         <article>
           <div className="bar">
             <h2>
@@ -370,38 +476,42 @@ function App() {
                 value={n}
                 onChange={(e) => setN(+e.target.value)}
               >
-                {grids.map((x) => (
+                {(step ? stepGrids : grids).map((x) => (
                   <option key={x} value={x}>
                     {x} × {x}
                   </option>
                 ))}
               </select>
             </label>
-            <label>
-              Шаг Δt
-              <select
-                disabled={busy}
-                value={dt}
-                onChange={(e) => setDt(+e.target.value)}
-              >
-                {[0.0025, 0.005, 0.01].map((x) => (
-                  <option key={x}>{x}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Время t
-              <input
-                disabled={busy}
-                required
-                type="number"
-                step={dt}
-                min={dt}
-                max={1}
-                value={t}
-                onChange={(e) => setT(e.target.value)}
-              />
-            </label>
+            {!step && (
+              <>
+                <label>
+                  Шаг Δt
+                  <select
+                    disabled={busy}
+                    value={dt}
+                    onChange={(e) => setDt(+e.target.value)}
+                  >
+                    {[0.0025, 0.005, 0.01].map((x) => (
+                      <option key={x}>{x}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Время t
+                  <input
+                    disabled={busy}
+                    required
+                    type="number"
+                    step={dt}
+                    min={dt}
+                    max={1}
+                    value={t}
+                    onChange={(e) => setT(e.target.value)}
+                  />
+                </label>
+              </>
+            )}
             <button disabled={busy}>
               {busy ? "Загрузка…" : "Рассчитать и сохранить"}
             </button>
@@ -414,7 +524,13 @@ function App() {
           <div className="bar">
             <h2 aria-live="polite">
               {view.id ? "Расчёт № " + view.id : "Предпросмотр"} · {s.n} × {s.n}{" "}
-              · t = {s.t} · Δt = {s.dt}
+              {step ? (
+                "· установившийся баланс"
+              ) : (
+                <>
+                  · t = {s.t} · Δt = {s.dt}
+                </>
+              )}
             </h2>
             <button className="link" onClick={download}>
               Скачать JSON ↓
@@ -456,10 +572,20 @@ function App() {
               {fmt(model.exact.rmse)} / {fmt(model.exact.max)}
             </p>
           )}
-          <div className="fields">
-            <Field title="Численное поле" a={s.field} limit={limit} />
+          <div
+            className="fields"
+            id={step ? "step-fields" : "transport-fields"}
+          >
+            <Field
+              title="Численное поле"
+              a={s.field}
+              limit={limit}
+              step={step}
+              diagonal={step}
+            />
             <Field
               title={model ? source : "Точное решение"}
+              step={step}
               a={second}
               limit={limit}
             />
@@ -470,43 +596,59 @@ function App() {
               limit={Math.max(...err)}
             />
           </div>
-          <div className="charts">
-            <Plot
-              title={"Сечение при y = " + fmt(0.5 + 0.5 / s.n)}
-              labels={section(s.field).map((_, i) => fmt((i + 0.5) / s.n))}
-              lines={[
-                [model ? source : "Аналитика", section(second)],
-                ["МКО", section(s.field)],
-              ]}
-            />
-            <Plot
-              title="Ошибка МКО по времени"
-              lines={[
-                ["RMSE", s.history.map((h) => h.rmse)],
-                ["max |Δφ|", s.history.map((h) => h.max)],
-              ]}
-              labels={s.history.map((h) => fmt(h.time))}
-            />
-            {curve.length > 0 && (
+          {"section" in s ? (
+            <StepProfile />
+          ) : (
+            <div className="charts">
               <Plot
-                title="Сходимость при t = 0,25 и Δt = 0,005"
-                labels={grids.map((x) => "N=" + x)}
-                lines={[["RMSE по сеткам", curve]]}
+                title={"Сечение при y = " + fmt(0.5 + 0.5 / s.n)}
+                labels={section(s.field).map((_, i) => fmt((i + 0.5) / s.n))}
+                lines={[
+                  [model ? source : "Аналитика", section(second)],
+                  ["МКО", section(s.field)],
+                ]}
               />
-            )}
-            <article>
-              <h3>Как читать результат</h3>
-              <p>
-                Цвет показывает значение φ в центре ячейки. Наведите указатель
-                на поле для просмотра координат. Оси идут вправо и вверх.
-              </p>
-              <p>
-                Первая пара полей имеет общую шкалу. Справа показан модуль их
-                разности на отдельной шкале. Ошибки МКО вычислены относительно
-                аналитики.
-              </p>
-            </article>
-          </div>
+              <Plot
+                title="Ошибка МКО по времени"
+                lines={[
+                  ["RMSE", s.history.map((h) => h.rmse)],
+                  ["max |Δφ|", s.history.map((h) => h.max)],
+                ]}
+                labels={s.history.map((h) => fmt(h.time))}
+              />
+              {curve.length > 0 && (
+                <Plot
+                  title="Сходимость при t = 0,25 и Δt = 0,005"
+                  labels={grids.map((x) => "N=" + x)}
+                  lines={[
+                    ["RMSE", curve.map((v) => v.rmse)],
+                    ["max |Δφ|", curve.map((v) => v.max)],
+                  ]}
+                  report={{
+                    id: "transport-convergence",
+                    csv: [
+                      "n,t,dt,rmse,max_abs",
+                      ...curve.map((v) =>
+                        [v.n, 0.25, 0.005, v.rmse, v.max].join(","),
+                      ),
+                    ].join("\r\n"),
+                  }}
+                />
+              )}
+              <article>
+                <h3>Как читать результат</h3>
+                <p>
+                  Цвет показывает значение φ в центре ячейки. Наведите указатель
+                  на поле для просмотра координат. Оси идут вправо и вверх.
+                </p>
+                <p>
+                  Первая пара полей имеет общую шкалу. Справа показан модуль их
+                  разности на отдельной шкале. Ошибки МКО вычислены относительно
+                  аналитики.
+                </p>
+              </article>
+            </div>
+          )}
         </>
       )}
     </main>

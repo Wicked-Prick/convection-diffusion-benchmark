@@ -1,4 +1,15 @@
 import { useState } from "react";
+import { ChartDownloads } from "./ChartDownloads";
+function fieldColor(value: number, limit: number) {
+  const color = value < 0 ? "#184d91" : "#df4921";
+  return (
+    "color-mix(in srgb, " +
+    color +
+    " " +
+    (100 * Math.abs(value)) / (limit || 1) +
+    "%, #faf6df)"
+  );
+}
 const colors = ["#006f68", "#c55019", "#6047ae"];
 export const fmt = (x: number) => x.toPrecision(4);
 export function Field({
@@ -6,14 +17,18 @@ export function Field({
   a,
   limit,
   absolute = false,
+  step = false,
+  diagonal = false,
 }: {
   title: string;
   a: number[];
   limit: number;
   absolute?: boolean;
+  step?: boolean;
+  diagonal?: boolean;
 }) {
   const n = Math.sqrt(a.length),
-    low = absolute ? 0 : -limit;
+    low = absolute || step ? 0 : -limit;
   const [index, hover] = useState(0);
   const p = Math.min(index, a.length - 1);
   return (
@@ -42,9 +57,22 @@ export function Field({
             y={n - 1 - Math.floor(i / n)}
             width="1"
             height="1"
-            fill={`color-mix(in srgb, ${v < 0 ? "#184d91" : "#df4921"} ${(100 * Math.abs(v)) / (limit || 1)}%, #faf6df)`}
+            fill={fieldColor(step ? 2 * v - 100 : v, limit)}
           />
         ))}
+        {diagonal && (
+          <line
+            x1="0"
+            y1="0"
+            x2={n}
+            y2={n}
+            stroke="#132e34"
+            strokeDasharray="6 5"
+            strokeWidth="1.6"
+            vectorEffect="non-scaling-stroke"
+            pointerEvents="none"
+          />
+        )}
       </svg>
       <div className="axes">
         ↑ y <span>x →</span>
@@ -65,19 +93,56 @@ export function Plot({
   title,
   lines,
   labels,
+  report,
 }: {
   title: string;
   lines: [string, number[]][];
   labels: string[];
+  report?: { id: string; csv: string };
 }) {
   const all = lines.flatMap((l) => l[1]),
-    min = Math.min(...all),
+    min = report ? 0 : Math.min(...all),
     max = Math.max(...all);
   const x = (i: number) => 86 + (338 * i) / Math.max(1, labels.length - 1);
   return (
     <article>
-      <h3>{title}</h3>
-      <svg viewBox="0 0 460 185">
+      {!report && <h3>{title}</h3>}
+      <svg
+        id={report?.id}
+        viewBox={report ? "0 -34 460 254" : "0 0 460 185"}
+        role="img"
+        aria-label={title}
+        style={
+          report
+            ? { font: "12px Arial, sans-serif", fill: "#193746" }
+            : undefined
+        }
+      >
+        {report && (
+          <>
+            <rect x="0" y="-34" width="460" height="254" fill="white" />
+            <text
+              x="230"
+              y="-11"
+              textAnchor="middle"
+              fontSize="15"
+              fontWeight="bold"
+            >
+              {title}
+            </text>
+            {lines.map(([name], i) => (
+              <g
+                key={name}
+                transform={"translate(" + (120 + i * 120) + " 202)"}
+              >
+                <path d="M0 0h24" stroke={colors[i]} strokeWidth="2.7" />
+                <text x="32" y="4">
+                  {name}
+                </text>
+              </g>
+            ))}
+          </>
+        )}
         {[0, 0.5, 1].map((f) => (
           <g key={f}>
             <path d={`M86 ${15 + 140 * f}h338`} stroke="#d7e1df" />
@@ -126,11 +191,15 @@ export function Plot({
             ),
         )}
       </svg>
-      {lines.map(([name], i) => (
-        <small key={name} style={{ color: colors[i] }}>
-          ● {name}　
-        </small>
-      ))}
+      {report ? (
+        <ChartDownloads {...report} />
+      ) : (
+        lines.map(([name], i) => (
+          <small key={name} style={{ color: colors[i] }}>
+            ● {name}　
+          </small>
+        ))
+      )}
     </article>
   );
 }

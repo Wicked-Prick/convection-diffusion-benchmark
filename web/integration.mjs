@@ -8,6 +8,11 @@ import { createApp } from "./api.mjs";
 import { serializeRequest } from "./prompt.mjs";
 import { liveProvider, attempt } from "./series.mjs";
 
+import { readFile } from "node:fs/promises";
+import { STEP, TRANSPORT } from "./cases.ts";
+import { solve } from "./solver.ts";
+import { solveStep } from "./step.ts";
+
 test("concurrent clients, failures, restart and nine live reservations with fake transport", async () => {
   const schema = "hydro_test_" + randomUUID().replaceAll("-", "");
   const admin = connect(process.env.DATABASE_URL);
@@ -99,6 +104,120 @@ test("concurrent clients, failures, restart and nine live reservations with fake
     assert.equal(mock.status, "invalid");
     assert.notEqual(mock.experiment, detail.id);
     assert.equal(calls, 9);
+  } finally {
+    server.close();
+    await db.destroy();
+    await admin.raw("drop schema ?? cascade", [schema]);
+    await admin.destroy();
+  }
+});
+
+test("migrate historical runs, isolate step records and reject step requests before reservation", async () => {
+  const schema = "hydro_test_" + randomUUID().replaceAll("-", "");
+  const admin = connect(process.env.DATABASE_URL);
+  const db = connect(process.env.DATABASE_URL, [schema]);
+  let calls = 0;
+  const server = createApp(db, {
+    mode: "mock",
+    send: async () => {
+      calls++;
+      throw Error("Unexpected transport");
+    },
+  });
+  await admin.raw("create schema ??", [schema]);
+  try {
+    // Start with an actual §3.2 row and consumed slot under the previous schema.
+    await db.raw(
+      "create table schema_versions(name text primary key, applied timestamptz default now())",
+    );
+    for (const name of ["001-history.sql", "002-slots.sql"]) {
+      await db.raw(
+        await readFile(
+          new URL("./migrations/" + name, import.meta.url),
+          "utf8",
+        ),
+      );
+      await db("schema_versions").insert({ name });
+    }
+    const result = solve(8, 0.005, 0.05);
+    const [old] = await db("experiments")
+      .insert({ n: 8, dt: 0.005, t: 0.05, result })
+      .returning("id");
+    await db("runs").insert({
+      experiment: old.id,
+      slot: 1,
+      mode: "mock",
+      request: {},
+      status: "pending",
+    });
+    await migrate(db);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const api = "http://127.0.0.1:" + server.address().port + "/api";
+    const post = (path, data) =>
+      fetch(api + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+    const get = async (path) => (await fetch(api + path)).json();
+    for (const data of [
+      { case_id: STEP, n: 8 },
+      { case_id: STEP, n: 10, t: 10, dt: 0.001 },
+      { case_id: "unknown", n: 10 },
+      { n: 10 },
+      { case_id: TRANSPORT, n: 10 },
+    ])
+      assert.equal((await post("", data)).status, 400);
+    assert.equal(
+      (await post("/runs", { case_id: STEP, slot: 2, confirm: "mock-2" }))
+        .status,
+      400,
+    );
+    assert.equal(
+      (await post("/runs?case_id=" + STEP, { slot: 2, confirm: "mock-2" }))
+        .status,
+      400,
+    );
+    assert.equal(
+      (await post("/runs", { case_id: TRANSPORT, slot: 1, confirm: "mock-1" }))
+        .status,
+      409,
+    );
+    const response = await post("", { case_id: STEP, n: 10 });
+    assert.equal(response.status, 201);
+    const { id } = await response.json();
+    const record = await get("/" + id + "?case_id=" + STEP);
+    assert.equal(record.case_id, STEP);
+    assert.deepEqual(record.result, solveStep(10));
+    assert.equal(record.t, null);
+    assert.equal(record.dt, null);
+    await assert.rejects(
+      db("runs").insert({
+        experiment: id,
+        slot: 2,
+        mode: "mock",
+        request: {},
+        status: "pending",
+      }),
+      { code: "23503" },
+    );
+    const steps = await get("?case_id=" + STEP);
+    assert.equal(steps.total, 1);
+    assert.deepEqual(steps.runs, []);
+    assert.equal(steps.mode, "off");
+    assert.equal(
+      (await fetch(api + "/" + old.id + "?case_id=" + STEP)).status,
+      404,
+    );
+    const original = await get("");
+    assert.equal(original.total, 1);
+    assert.equal(original.items[0].case_id, TRANSPORT);
+    assert.equal(original.runs.length, 1);
+    assert.equal(original.runs[0].slot, 1);
+    assert.deepEqual((await get("/" + old.id)).result, result);
+    assert.equal((await post("", { n: 16, t: 0.25, dt: 0.005 })).status, 201);
+    assert.equal(calls, 0);
   } finally {
     server.close();
     await db.destroy();

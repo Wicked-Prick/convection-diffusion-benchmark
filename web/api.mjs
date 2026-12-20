@@ -1,7 +1,8 @@
+import { STEP, TRANSPORT } from "./cases.ts";
 import { attempt } from "./series.mjs";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { save } from "./db.mjs";
+import { save, saveStep } from "./db.mjs";
 import { solve } from "./solver.ts";
 
 const convergence = [8, 16, 32, 64].map((n) => {
@@ -15,7 +16,7 @@ class InputError extends Error {
     this.status = status;
   }
 }
-async function input(req, keys) {
+async function input(req, shapes) {
   if (
     req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !==
     "application/json"
@@ -39,15 +40,19 @@ async function input(req, keys) {
   try {
     data = JSON.parse(Buffer.concat(chunks).toString());
   } catch {}
-  if (
-    !data ||
-    typeof data !== "object" ||
-    Array.isArray(data) ||
-    Object.keys(data).length !== keys.length ||
-    keys.some((k) => !Object.hasOwn(data, k))
-  )
+  if (!data || typeof data !== "object" || Array.isArray(data))
     throw new InputError(400, "Проверьте поля запроса");
-  return data;
+  // Missing case_id retains the original §3.2 HTTP contract.
+  const { case_id = TRANSPORT, ...fields } = data;
+  if (typeof case_id !== "string" || !Object.hasOwn(shapes, case_id))
+    throw new InputError(400, "Проверьте тип задачи");
+  const required = shapes[case_id];
+  if (
+    Object.keys(fields).length !== required.length ||
+    required.some((k) => !Object.hasOwn(fields, k))
+  )
+    throw new InputError(400, "Проверьте параметры задачи");
+  return { ...data, case_id };
 }
 export function createApp(db, provider = { mode: "off" }) {
   return createServer(async (req, res) => {
@@ -68,13 +73,27 @@ export function createApp(db, provider = { mode: "off" }) {
     try {
       const url = new URL(req.url, "http://localhost");
       const path = url.pathname;
+      const requestedCase = url.searchParams.get("case_id");
+      if (
+        requestedCase !== null &&
+        (req.method !== "GET" ||
+          ![STEP, TRANSPORT].includes(requestedCase) ||
+          url.searchParams.getAll("case_id").length !== 1)
+      )
+        throw new InputError(400, "Проверьте тип задачи");
       if (req.method === "POST" && path === "/api") {
-        const { n, dt, t } = await input(req, ["n", "dt", "t"]);
-        const id = await save(db, n, dt, t);
+        const { n, dt, t, case_id } = await input(req, {
+          [TRANSPORT]: ["n", "dt", "t"],
+          [STEP]: ["n"],
+        });
+        const id =
+          case_id === STEP ? await saveStep(db, n) : await save(db, n, dt, t);
         return send({ id }, 201);
       }
       if (req.method === "POST" && path === "/api/runs") {
-        const { slot, confirm } = await input(req, ["slot", "confirm"]);
+        const { slot, confirm } = await input(req, {
+          [TRANSPORT]: ["slot", "confirm"],
+        });
         if (!Number.isInteger(slot) || slot < 1 || slot > 9)
           throw new InputError(400, "Недопустимый слот");
         if (provider.mode === "off")
@@ -106,18 +125,21 @@ export function createApp(db, provider = { mode: "off" }) {
         return send({ ok: true });
       }
       if (path === "/api") {
+        const case_id = requestedCase ?? TRANSPORT;
         const value = url.searchParams.get("page") ?? "1";
         if (!/^[1-9]\d{0,8}$/.test(value))
           throw new InputError(400, "Неверная страница");
         const page = Number(value);
         const [items, count, runs] = await Promise.all([
           db("experiments")
-            .select("id", "created", "n", "dt", "t")
+            .where({ case_id })
+            .select("id", "created", "n", "dt", "t", "case_id")
             .orderBy("id", "desc")
             .limit(pageSize)
             .offset((page - 1) * pageSize),
-          db("experiments").count("* as total").first(),
+          db("experiments").where({ case_id }).count("* as total").first(),
           db("runs")
+            .where({ case_id })
             .select(
               "experiment",
               "status",
@@ -134,8 +156,9 @@ export function createApp(db, provider = { mode: "off" }) {
           pageSize,
           total: Number(count.total),
           items,
-          convergence,
-          mode: provider.mode,
+          case_id,
+          convergence: case_id === STEP ? [] : convergence,
+          mode: case_id === STEP ? "off" : provider.mode,
           runs,
         });
       }
@@ -143,7 +166,8 @@ export function createApp(db, provider = { mode: "off" }) {
         const id = Number(path.slice(5));
         const exp =
           id <= 2147483647 && (await db("experiments").where({ id }).first());
-        if (!exp) return send({ error: "Расчёт не найден" }, 404);
+        if (!exp || (requestedCase && exp.case_id !== requestedCase))
+          return send({ error: "Расчёт не найден" }, 404);
         return send({
           ...exp,
           runs: await db("runs").where({ experiment: id }).orderBy("slot"),

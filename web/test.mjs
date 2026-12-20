@@ -106,3 +106,89 @@ test("reject malformed fields, overflow and duplicated values; score both refere
   assert.deepEqual(result.exact, { rmse: 0, max: 0 });
   assert.deepEqual(result.fvm, { rmse: ref.rmse, max: ref.max });
 });
+
+import { STEP, stepGrids } from "./cases.ts";
+import { solveStep } from "./step.ts";
+import { stepPlan } from "./step-plan.ts";
+
+test("steady upwind balance, bounds, reflection and X–X front on the four source grids", () => {
+  let previous = Infinity;
+  for (const n of stepGrids) {
+    const r = solveStep(n);
+    assert.ok(r.rmse < previous);
+    previous = r.rmse;
+    assert.equal(r.t, null);
+    assert.equal(r.dt, null);
+    assert.equal(r.section.length, n);
+    for (let j = 0; j < n; j++)
+      for (let i = 0; i < n; i++) {
+        const p = j * n + i,
+          v = r.field[p];
+        const west = i === 0 ? 100 : r.field[p - 1],
+          south = j === 0 ? 0 : r.field[p - n];
+        assert.ok(Math.abs(2 * v - west - south) < 1e-11);
+        assert.ok(v >= 0 && v <= 100);
+        assert.ok(Math.abs(v + r.field[i * n + j] - 100) < 1e-11);
+        assert.equal(r.exact[p], j === i ? 50 : j > i ? 100 : 0);
+        if (i === j) assert.ok(Math.abs(v - 50) < 1e-11);
+      }
+    for (const [i, s] of r.section.entries()) {
+      assert.equal(s.x, (i + 0.5) / n);
+      assert.ok(Math.abs(s.x + s.y - 1) < 1e-14);
+      assert.equal(s.numerical, r.field[(n - i - 1) * n + i]);
+      assert.equal(s.exact, i < n / 2 ? 100 : 0);
+      if (i) assert.ok(s.numerical <= r.section[i - 1].numerical);
+    }
+    const a = r.section[n / 2 - 1],
+      b = r.section[n / 2];
+    assert.ok(a.numerical > 50 && b.numerical < 50);
+    const crossing =
+      a.x + ((50 - a.numerical) * (b.x - a.x)) / (b.numerical - a.numerical);
+    assert.ok(Math.abs(crossing - 0.5) < 1e-13);
+  }
+  for (const n of [0, 8, 10.1, "10", null, 101])
+    assert.throws(() => solveStep(n));
+});
+
+test("independent binomial solution of pure upwind transport on the 10 by 10 grid", () => {
+  const { field } = solveStep(10);
+  // Backtracking needs i+1 west steps before j+1 south steps to reach the hot inlet.
+  for (let j = 0; j < 10; j++)
+    for (let i = 0; i < 10; i++) {
+      const steps = i + j + 1;
+      let coefficient = 1,
+        count = 0;
+      for (let k = 0; k <= steps; k++) {
+        if (k > i) count += coefficient;
+        coefficient = (coefficient * (steps - k)) / (k + 1);
+      }
+      assert.equal(field[j * 10 + i], (100 * count) / 2 ** steps);
+    }
+});
+
+test("step preview has only a reviewed problem and the actual cell-centre axes", () => {
+  const snapshots = [
+    "b02a7ecdcd5a42e84b840eb3dea04bd64f61ba10ede09d7ff2673d4b6af711c7",
+    "84094302bc86a73869f0da44c7b07d47e5d6ca9794b30b34eaa6e1c9592afe59",
+    "f0d409eaa9c6cc4bd08e4386db48bc6b3ae2eeae8a59a5e1a8e07323ad5ae966",
+    "7eb926657f38fe3da29263ee1fed67682fd7ac08d83246c55195383caf6f3a38",
+  ];
+  for (const [i, n] of stepGrids.entries()) {
+    const result = solveStep(n);
+    const plan = stepPlan(n, { ...result, source: "PRIVATE_DATA" });
+    const body = JSON.stringify(plan);
+    assert.equal(plan.case_id, STEP);
+    assert.equal(plan.dry_run, true);
+    assert.equal(createHash("sha256").update(body).digest("hex"), snapshots[i]);
+    assert.doesNotMatch(
+      body,
+      /PRIVATE_DATA|exact|reference|rmse|field|section|истинн|эталон|[xy]\s*[<>]\s*[xy]/i,
+    );
+    const points = result.section.map((p) => p.x).join(", ");
+    for (const name of ["x", "y"])
+      assert.ok(body.includes(name + "=[" + points + "]"));
+    for (const a of [result.exact, result.field])
+      assert.ok(!body.includes(JSON.stringify(a)));
+  }
+  assert.throws(() => stepPlan({ n: 10 }));
+});

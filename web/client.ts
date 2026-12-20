@@ -1,10 +1,13 @@
+import type { CaseId } from "./cases";
+import type { solveStep } from "./step";
 import type { solve } from "./solver";
 export type Metrics = { rmse: number; max: number };
 export type Item = {
   id: number;
   n: number;
-  t: number;
-  dt: number;
+  case_id: CaseId;
+  t: number | null;
+  dt: number | null;
   created: string;
 };
 export type Mode = "off" | "mock" | "live";
@@ -20,7 +23,8 @@ export type Run = {
 };
 export type View = {
   id: number;
-  result: ReturnType<typeof solve>;
+  case_id: CaseId;
+  result: ReturnType<typeof solve> | ReturnType<typeof solveStep>;
   runs: Run[];
 };
 export const local = location.protocol === "file:";
