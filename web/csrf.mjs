@@ -10,8 +10,11 @@ const actions = new Set([
   "/api/origin-check",
   "/api/runs",
   "/api/samples",
-  "/api/hotspot/values-v2/direct",
-  "/api/hotspot/values-v2/assisted",
+  ...[16, 32, 64].flatMap((n) =>
+    ["direct", "assisted"].map(
+      (kind) => "/api/hotspot/fields-v3/" + n + "/" + kind,
+    ),
+  ),
 ]);
 const fresh = () => randomBytes(32).toString("hex");
 const loopback = new Set();

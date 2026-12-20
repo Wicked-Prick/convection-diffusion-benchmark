@@ -5,7 +5,7 @@
     "test": "node --test test.mjs",
     "start": "node server.mjs",
     "build": "tsc --noEmit && vite build && npm run study:hotspot",
-    "study:hotspot": "node hotspot/study.mjs"
+    "study:hotspot": "node hotspot/study.mjs && node hotspot/field-study.mjs"
   },
   "type": "module",
   "dependencies": {

@@ -13,8 +13,8 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json *.mjs solver.ts step.ts cases.ts ./
 COPY --chown=node:node migrations ./migrations
-COPY --chown=node:node hotspot/protocol.mjs hotspot/reference.mjs hotspot/runs.mjs hotspot/scenario.json ./hotspot/
-COPY --from=build --chown=node:node /app/hotspot/output/reference.json ./hotspot/output/reference.json
+COPY --chown=node:node hotspot/protocol.mjs hotspot/reference.mjs hotspot/runs.mjs hotspot/scenario.json hotspot/field-protocol.mjs hotspot/field-runs.mjs hotspot/field-reference.mjs hotspot/field-solver.mjs ./hotspot/
+COPY --from=build --chown=node:node /app/hotspot/output/reference.json /app/hotspot/output/fields.json ./hotspot/output/
 COPY --chown=node:node refinement/sample-*.mjs refinement/method-check.mjs ./refinement/
 USER node
 ENV HOST=0.0.0.0

@@ -14,6 +14,17 @@ export function solve(n, steps) {
     steps > 2000
   )
     throw RangeError("Invalid study grid");
+  return nodal(n, steps, true);
+}
+
+// These node counts align with every cell centre in the full-field study.
+// Do not use the original 16-point extraction for these grids.
+export function referenceGrid(n, steps) {
+  if (![128, 256, 512, 1024].includes(n) || ![180, 360, 720].includes(steps))
+    throw RangeError("Invalid reference grid");
+  return nodal(n, steps, false);
+}
+function nodal(n, steps, sample) {
   const stride = n + 1,
     length = stride ** 2,
     dt = plan.t / steps,
@@ -123,6 +134,7 @@ export function solve(n, steps) {
       }
     }
   }
+  if (!sample) return { n, steps, dt, field, residual, min, max };
   const centres = plan.points.map(
     ([x, y]) => Math.round(y * n) * stride + Math.round(x * n),
   );

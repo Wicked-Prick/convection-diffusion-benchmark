@@ -1,12 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import { HotspotPlots, type HotspotData } from "./HotspotPlots";
-import { standalone, request, type Mode } from "../client";
+import { FieldPlots, type FieldData } from "./FieldPlots";
+import { standalone, request, type Metrics, type Mode } from "../client";
 
 const arms = ["direct", "assisted"] as const;
-const supported = "values-v2";
+const supported = "fields-v3";
+const sizes = [16, 32, 64];
+const budget: Record<number, number> = { 16: 4096, 32: 16384, 64: 65536 };
+type Field = FieldData & {
+  scheme: string;
+  time_delta: Metrics;
+  reference_delta: Metrics;
+};
 type Arm = (typeof arms)[number];
 type Attempt = {
   kind: Arm;
+  n?: number;
+  ms: number | null;
+  calculation_id?: string | null;
+  reference_matches?: boolean;
   mode: "live" | "mock";
   model: string | null;
   status: string;
@@ -31,31 +42,18 @@ type Attempt = {
 };
 type Page = {
   mode: Mode;
-  protocol?: string;
-  archive?: Attempt[];
-  data: HotspotData & {
-    peakX: number;
-    peakY: number;
-    cx: number;
-    cy: number;
-    comparisons: {
-      axis: string;
-      n: number;
-      steps: number;
-      to_n: number;
-      to_steps: number;
-      rmse: number;
-      max: number;
-      order: number | null;
-    }[];
-  };
+  protocol: string;
+  fields: Field[];
   runs: Attempt[];
+  archive: Attempt[];
+  valuesArchive: Attempt[];
 };
-const fmt = (x: number) => x.toPrecision(5).replace(".", ",");
-const sci = (x: number) => x.toExponential(2).replace(".", ",");
-const cell = (x: number) => (Math.abs(x) < 0.01 && x !== 0 ? sci(x) : fmt(x));
-const short = (x: number) => String(x).replace(".", ",");
-const title = { direct: "Без инструментов", assisted: "С решателем" };
+const fmt = (x: number) =>
+  (x === 0 ? "0" : x < 0.001 ? x.toExponential(3) : x.toPrecision(5)).replace(
+    ".",
+    ",",
+  );
+const title = { direct: "Прямой ответ", assisted: "Вызов решателя" };
 const statuses: Record<string, string> = {
   valid: "Завершено",
   pending: "Попытка зарезервирована",
@@ -63,6 +61,7 @@ const statuses: Record<string, string> = {
   timeout: "Тайм-аут",
   http: "Ошибка HTTP",
   network: "Сбой связи",
+  solver_error: "Ошибка локального решателя",
 };
 const validation: Record<string, string> = {
   provider_json: "Некорректный JSON от API",
@@ -79,151 +78,363 @@ const validation: Record<string, string> = {
   answer_json: "Некорректный JSON в ответе модели",
   duplicate_key: "В ответе повторяется ключ JSON",
   answer_keys: "Неверный набор полей ответа",
-  values_count: "Ожидалось ровно 16 значений",
+  values_count: "Неверное число значений",
   values_type: "Ожидался массив конечных чисел",
   summary_keys: "Неверные поля описания метода",
   summary_approach: "Неверное обозначение метода",
   summary_formula: "Неверный формат формулы",
   summary_check: "Неверный формат проверки",
 };
-function saveStudy(data: Page["data"]) {
+function saveStudy(field: Field) {
+  const { n } = field;
+  const data = {
+    ...field,
+    case_id: "hotspot-v1",
+    protocol: supported,
+    shape: [n, n],
+    nodes: "cell_centers",
+    p: "j*N+i",
+    t: 0.18,
+    xmin: 0,
+    ymin: 0,
+    xmax: 1,
+    ymax: 1,
+  };
   const a = document.createElement("a");
-  a.download = data.case_id + ".json";
+  a.download = "hotspot-field-" + n + ".json";
   a.href = URL.createObjectURL(
     new Blob([JSON.stringify(data)], { type: "application/json" }),
   );
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
-function ArmResult({ r, archive = false }: { r: Attempt; archive?: boolean }) {
-  const m = archive && r.mode === "live" && r.result?.method_summary;
+
+function ArmResult({ r, archive }: { r: Attempt; archive?: "v1" | "v2" }) {
+  const count = archive ? 16 : r.n! ** 2;
+  const method =
+    archive === "v1" && r.mode === "live" && r.result?.method_summary;
+  const prefix =
+    archive === "v1"
+      ? ""
+      : archive === "v2"
+        ? "values-v2/"
+        : supported + "/" + r.n + "/";
   return (
     <>
       <strong>{statuses[r.status] ?? "Проверьте историю"}</strong>
-      <p>
-        {r.mode === "mock"
-          ? "Проверка заглушкой. Ответа DeepSeek нет."
-          : (r.model ?? "Модель не подтверждена")}
-        <br />
-        {r.calls.length === 1 ? "1 этап" : r.calls.length + " этапа"} ·{" "}
-        {r.tool_called ? "Решатель вызван" : "Вызов решателя не зафиксирован"}
-      </p>
+      {!archive && r.status === "pending" && (
+        <p className="note">
+          Расчёт может занять до 30 минут. Не выключайте стенд до завершения.
+          Нажмите «Обновить историю», чтобы узнать статус без повторного
+          запуска.
+        </p>
+      )}
+      {r.mode === "mock" ? (
+        <p>
+          Проверка заглушкой. Ответа DeepSeek нет.
+          {r.kind === "assisted" &&
+            r.tool_called &&
+            " Заглушка вызвала локальный решатель без внешнего обращения."}
+        </p>
+      ) : (
+        <>
+          <p>
+            {r.model ?? "Модель не подтверждена"}
+            {r.ms != null && " · " + r.ms + " мс"}
+          </p>
+          {r.kind === "assisted" && (
+            <p>
+              {r.tool_called
+                ? "Решатель вызван"
+                : "Вызов решателя не зафиксирован"}
+              {r.calculation_id && " · Расчёт " + r.calculation_id}
+            </p>
+          )}
+        </>
+      )}
       {r.calls.map((c) => (
         <div key={c.step}>
           {r.mode === "live" && (
-            <>
-              Этап {c.step} · {c.http ?? statuses[c.status]} · {c.ms ?? "—"} мс
-              · токенов {c.usage?.total_tokens ?? "—"}
-            </>
+            <small>
+              {archive && "Этап " + c.step + " · "}
+              {c.http === null ? statuses[c.status] : "HTTP " + c.http}
+              {c.ms != null && " · " + c.ms + " мс"} · токенов{" "}
+              {c.usage?.total_tokens ?? "—"}
+            </small>
           )}
           {c.validation_error && (
             <p className="note">
-              Этап {c.step} ·{" "}
-              {validation[c.validation_error] ?? "Ошибка проверки ответа"}
+              {c.validation_error === "values_count"
+                ? "Ожидалось чисел — " + count
+                : (validation[c.validation_error] ?? "Ошибка проверки ответа")}
             </p>
           )}
         </div>
       ))}
-      {r.mode === "live" && r.metrics && (
-        <p>
-          Расхождение с МКО по 16 точкам
-          <br />
-          RMSE {fmt(r.metrics.rmse)} · максимум {fmt(r.metrics.max)}
+      {r.mode === "live" && !archive && r.reference_matches === false && (
+        <p role="alert">
+          Эталон этой попытки отличается от текущего. Поле и метрики исключены
+          из сравнения.
         </p>
       )}
-      {m && (
+      {r.mode === "live" &&
+        r.status === "valid" &&
+        r.reference_matches !== false &&
+        r.metrics && (
+          <p>
+            {archive
+              ? "Расхождение с МКО по 16 точкам"
+              : "Ошибка относительно численного эталона по всем центрам ячеек"}
+            <br />
+            RMSE {fmt(r.metrics.rmse)} · максимум {fmt(r.metrics.max)}
+          </p>
+        )}
+      {method && (
         <details>
           <summary>Метод по описанию модели</summary>
           <p>
-            {m.approach} · {m.formula_or_scheme}
+            {method.approach} · {method.formula_or_scheme}
           </p>
-          <p>{m.check}</p>
+          <p>{method.check}</p>
         </details>
       )}
-      <p>
-        <a
-          href={
-            archive
-              ? "/api/hotspot/" + r.kind
-              : "/api/hotspot/" + supported + "/" + r.kind
-          }
-          download
-        >
-          Скачать запись JSON
-        </a>
-      </p>
+      <a href={"/api/hotspot/" + prefix + r.kind} download>
+        Скачать запись JSON
+      </a>
     </>
   );
 }
 
-export function Hotspot() {
-  const [page, set] = useState<Page | null>(
-    standalone ? { mode: "off", runs: [], data: JSON.parse(standalone) } : null,
+function Archive({
+  version,
+  records,
+}: {
+  version: "v1" | "v2";
+  records: Attempt[];
+}) {
+  return (
+    <details data-testid={"archive-" + version}>
+      <summary>Архив {version} · 16 точек</summary>
+      <p>
+        Только просмотр и выгрузка. Эти записи не участвуют в сравнении полей.
+      </p>
+      {!records.length && <p>В этом режиме записей пока нет.</p>}
+      <div className="charts">
+        {records.map((r) => (
+          <section key={r.mode + r.kind}>
+            <h3>
+              {title[r.kind]} · {r.mode}
+            </h3>
+            <ArmResult r={r} archive={version} />
+          </section>
+        ))}
+      </div>
+    </details>
   );
-  const [busy, wait] = useState(false),
-    [error, fail] = useState(""),
-    [checked, check] = useState(false);
+}
+
+function Study({ fields, selected }: { fields: Field[]; selected: Field }) {
+  return (
+    <article>
+      <h2>Ошибки МКО на трёх сетках</h2>
+      <small>
+        Сравнение с численным эталоном в каждом центре ячейки. Все центры имеют
+        одинаковый вес.
+      </small>
+      <table data-testid="field-metrics">
+        <thead>
+          <tr>
+            <th>Сетка</th>
+            <th>RMSE</th>
+            <th>max |Δφ|</th>
+          </tr>
+        </thead>
+        <tbody>
+          {fields.map((f) => (
+            <tr key={f.n} aria-current={f.n === selected.n}>
+              <th scope="row">
+                {f.n} × {f.n}
+              </th>
+              <td>{fmt(f.metrics.rmse)}</td>
+              <td>{fmt(f.metrics.max)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <details>
+        <summary>Как получен и проверен эталон</summary>
+        <p>
+          Для эталона применена экстраполяция Ричардсона по времени (360 и 720
+          шагов) и пространству (256 и 512 интервалов). Центры расчётных ячеек
+          совпадают с узлами обеих сеток.
+        </p>
+        <p>
+          Независимая проверка в SciPy использует метод прямых четвёртого
+          порядка по пространству и матричную экспоненту. На 5376 центрах
+          максимальное расхождение эталона с решением при 384 интервалах
+          составило 6,75·10⁻⁸.
+        </p>
+        <p>
+          Для N = {selected.n} максимальная невязка полушага МКО равна{" "}
+          {fmt(selected.residual)}. Ниже приведены изменения расчётов при
+          уточнении. Они не задают строгую границу ошибки.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Сравнение</th>
+              <th>RMSE</th>
+              <th>max |Δφ|</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">
+                МКО
+                <br />
+                360 → 720 шагов
+              </th>
+              <td>{fmt(selected.time_delta.rmse)}</td>
+              <td>{fmt(selected.time_delta.max)}</td>
+            </tr>
+            <tr>
+              <th scope="row">
+                Эталон
+                <br />
+                128/256 → 256/512
+              </th>
+              <td>{fmt(selected.reference_delta.rmse)}</td>
+              <td>{fmt(selected.reference_delta.max)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </details>
+    </article>
+  );
+}
+
+// Preserve an unresolved submission across a page reload. The server owns
+// the reservation. Never persist a request body, token or model response.
+const uncertain = new Set<string>();
+function unresolved(key: string) {
+  try {
+    if (sessionStorage.getItem(key)) return true;
+  } catch {}
+  return uncertain.has(key);
+}
+function mark(key: string, unknown: boolean) {
+  if (unknown) uncertain.add(key);
+  else uncertain.delete(key);
+  try {
+    if (unknown) sessionStorage.setItem(key, "1");
+    else sessionStorage.removeItem(key);
+  } catch {
+    /* Keep the in-memory guard if browser storage is unavailable. */
+  }
+}
+const confirmation = (mode: Mode, n: number, kind: Arm) =>
+  [mode, "hotspot-v1", supported, n, kind].join("-");
+
+function readPage(data: Page): Page {
+  if (
+    data.protocol !== supported ||
+    !sizes.every((n) =>
+      data.fields.some(
+        (f) =>
+          f.n === n &&
+          f.numerical.length === n * n &&
+          f.reference.length === n * n,
+      ),
+    )
+  )
+    throw Error("Unsupported field data");
+  return data;
+}
+
+export function Hotspot() {
+  const [page, set] = useState<Page | null>(() =>
+    standalone ? readPage(JSON.parse(standalone)) : null,
+  );
+  const [n, select] = useState(16);
+  const [busy, wait] = useState(false);
+  const [error, fail] = useState("");
+  const [checked, check] = useState<number | null>(null);
   const lock = useRef(false);
-  async function update(action: "check" | "read" | Arm) {
+  const mode = page?.mode ?? "off";
+  const enabled = !standalone && (mode === "live" || mode === "mock");
+  const run = (kind: Arm) =>
+    page?.runs.find((r) => r.mode === mode && r.kind === kind && r.n === n);
+  const blocked = (kind: Arm) => unresolved(confirmation(mode, n, kind));
+  const live = (kind: Arm) => {
+    const r = run(kind);
+    const v = r?.result?.values;
+    if (
+      r?.mode === "live" &&
+      r.status === "valid" &&
+      r.reference_matches !== false &&
+      r.model === "deepseek-flash" &&
+      (kind === "direct" || r.tool_called) &&
+      Array.isArray(v) &&
+      v.length === n * n &&
+      v.every(Number.isFinite)
+    )
+      return v;
+  };
+
+  async function update(action: "read" | "check" | Arm) {
     if (lock.current || standalone) return;
     lock.current = true;
     wait(true);
     fail("");
+    check(null);
     try {
       if (action === "check") {
-        check(false);
+        if (!enabled) return;
         const response = await request(
           "/origin-check",
           { pageOrigin: location.origin },
           true,
         );
-        check(response.ok === true);
+        if (response.ok !== true) throw Error("Origin not confirmed");
+        check(n);
         return;
       }
       if (action !== "read") {
-        if (
-          !page ||
-          page.protocol !== supported ||
-          (page.mode !== "live" && page.mode !== "mock") ||
-          !checked ||
-          page.runs.some((r) => r.kind === action)
-        )
-          return;
+        if (!enabled || checked !== n || run(action) || blocked(action)) return;
+        const tokens = action === "direct" ? budget[n] : 256;
         const cost =
-          page.mode === "mock"
-            ? "Заглушка без внешнего API."
-            : action === "direct"
-              ? "Один платный запрос."
-              : "До двух платных запросов. На втором шаге модель получит 16 значений решателя.";
+          mode === "mock"
+            ? "Заглушка без внешнего API и списания."
+            : "Один платный запрос DeepSeek. Лимит ответа — " +
+              tokens +
+              " токенов. Стоимость зависит от числа токенов.";
         if (
           !window.confirm(
-            title[action] +
-              " · " +
-              page.protocol +
-              " · " +
-              page.mode +
-              ". " +
-              cost +
-              " Повтор заблокирован даже при сбое. Подтвердить?",
+            `${title[action]} · ${n} × ${n} · ${action} · ${supported} · ${mode}. ${cost} Повтор заблокирован даже при сбое. Подтвердить?`,
           )
         )
           return;
-        check(false);
-        await request(
-          "/hotspot/" + page.protocol + "/" + action,
-          {
-            confirm: [page.mode, page.data.case_id, page.protocol, action].join(
-              "-",
-            ),
-          },
-          true,
-        );
+        const confirm = confirmation(mode, n, action);
+        mark(confirm, true);
+        try {
+          await request(
+            `/hotspot/${supported}/${n}/${action}`,
+            { confirm },
+            true,
+          );
+        } catch {
+          // A lost response is ambiguous. Reconcile by GET only.
+        }
       }
-      set(await request("/hotspot"));
+      const next = readPage(await request("/hotspot"));
+      for (const r of next.runs)
+        if (r.n) mark(confirmation(r.mode, r.n, r.kind), false);
+      set(next);
     } catch {
-      check(false);
       fail(
-        "Не удалось подтвердить результат. Обновите историю перед продолжением. Повтор автоматически не отправляется.",
+        action === "check"
+          ? "Источник не подтверждён. Запуск не отправлен."
+          : "Не удалось обновить историю. Проверьте состояние стенда. Повтор автоматически не отправляется.",
       );
     } finally {
       lock.current = false;
@@ -246,106 +457,89 @@ export function Hotspot() {
   if (!page)
     return (
       <>
-        {busy && <p>Загружаем расчёт…</p>}
+        {busy && <p>Загружаем расчёты…</p>}
         {error && <p role="alert">{error}</p>}
         {refresh}
       </>
     );
-  const { data: d, mode, archive = [], protocol } = page;
-  const runs =
-    protocol === supported ? page.runs.filter((r) => r.mode === mode) : [];
-  const result = (k: Arm) =>
-    runs.find((r) => r.mode === "live" && r.kind === k && r.status === "valid")
-      ?.result?.values;
-  const direct = result("direct"),
-    assisted = result("assisted");
+  const selected = page.fields.find((f) => f.n === n)!;
   return (
     <div className="hotspot">
       <h1>Перенос горячего пятна</h1>
       <p>
-        Поток переносит пятно вправо и вверх. Справа диффузия сильнее, поэтому
-        тепло расходится там быстрее. В 16 узлах проверяем температуру при t =
-        0,18.
+        Поток смещает пятно вправо и вверх. Сравниваем температуру во всех
+        центрах ячеек при t = 0,18.
       </p>
       <details>
-        <summary>Уравнение, начальное поле и границы</summary>
+        <summary>Уравнение, начальное поле и метод</summary>
         <p>
-          В единичном квадрате ∂φ/∂t + 0,6 ∂φ/∂x + 0,2 ∂φ/∂y = ∇·(κ∇φ), где κ =
-          0,01 + 0,04x. На всех сторонах φ = 0.
+          В единичном квадрате ∂φ/∂t + 0,6 ∂φ/∂x + 0,2 ∂φ/∂y = ∇·(κ∇φ), где κ(x)
+          = 0,01 + 0,04x. На всех четырёх сторонах φ = 0. Источников нет.
         </p>
         <p>
-          Вначале ρ — расстояние от (0,28, 0,46), делённое на 0,16. При ρ &lt; 1
-          значение φ = exp(1 − 1/(1 − ρ²)), вне круга φ = 0. Источников нет.
+          В начальный момент ρ² = ((x − 0,28)² + (y − 0,46)²)/0,16². При ρ &lt;
+          1 температура равна exp(1 − 1/(1 − ρ²)), вне круга и на границе круга
+          равна нулю.
+        </p>
+        <p>
+          В методе контрольного объёма (МКО) используется гибридный поток и
+          схема переменных направлений Писмена — Рэкфорда. Шаг Δt = 0,0005,
+          всего 360 шагов.
+        </p>
+        <p>
+          Центры ячеек имеют координаты x = (i + ½)/N и y = (j + ½)/N. Индекс p
+          = jN + i начинается с нуля. Внутри строки x растёт слева направо,
+          строки идут снизу вверх.
         </p>
       </details>
-      <div className="metrics">
-        <span>
-          МКО · {d.n} × {d.n} интервалов
-        </span>
-        <span>{d.steps} шагов · Δt = 0,0005</span>
-        <strong>Пик {fmt(d.peak)}</strong>
-      </div>
-      <HotspotPlots data={d} direct={direct} assisted={assisted} />
-      <p>
-        Максимум снизился с 1 до {fmt(d.peak)}. Центр массы переместился из
-        (0,28, 0,46) в ({fmt(d.cx)}, {fmt(d.cy)}). Пик находится левее центра
-        массы. Справа от пика профиль убывает медленнее.
-      </p>
-      <details>
-        <summary>Сходимость по сетке и времени</summary>
-        <p>
-          Центральные потоки на гранях, неявная схема переменных направлений
-          Писмена — Рэкфорда. Максимальная невязка полушага {fmt(d.residual)}.
-          Ниже показаны разности последовательных решений по 16 узлам.
-        </p>
-        <table>
-          <thead>
-            <tr>
-              <th>Интервалы N</th>
-              <th>Шаги</th>
-              <th>RMSE</th>
-              <th>Макс.</th>
-            </tr>
-          </thead>
-          <tbody>
-            {d.comparisons.map((c, i) => (
-              <tr key={i}>
-                <td>
-                  {c.n}
-                  {c.to_n !== c.n ? " → " + c.to_n : ""}
-                </td>
-                <td>
-                  {c.steps}
-                  {c.to_steps !== c.steps ? " → " + c.to_steps : ""}
-                </td>
-                <td>{sci(c.rmse)}</td>
-                <td>{sci(c.max)}</td>
-              </tr>
+      <div className="bar" style={{ marginTop: 14 }}>
+        <label>
+          Сетка N × N
+          <select
+            data-testid="field-size"
+            value={n}
+            disabled={busy}
+            onChange={(e) => {
+              check(null);
+              fail("");
+              select(+e.target.value);
+            }}
+          >
+            {sizes.map((size) => (
+              <option key={size} value={size}>
+                {size} × {size}
+              </option>
             ))}
-          </tbody>
-        </table>
-        <p>
-          При делении шага пополам RMSE снижается примерно в четыре раза. Оценка
-          по последним разностям сетки и времени рассчитана для второго порядка
-          и не гарантирует верхнюю границу ошибки.
-        </p>
-      </details>
+          </select>
+        </label>
+        <button
+          type="button"
+          className="link"
+          data-testid="field-json"
+          onClick={() => saveStudy(selected)}
+        >
+          Скачать расчёт JSON
+        </button>
+      </div>
+      <div className="metrics" aria-live="polite">
+        <strong>МКО · {n * n} ячеек</strong>
+        <span>Δt = 0,0005 · 360 шагов</span>
+      </div>
+      <FieldPlots
+        data={selected}
+        direct={live("direct")}
+        assisted={live("assisted")}
+      />
+      <Study fields={page.fields} selected={selected} />
       <article>
         <div className="bar">
-          <h2>DeepSeek Flash · 16 точек</h2>
-          {mode !== "off" && refresh}
+          <h2>
+            DeepSeek · {n} × {n}
+          </h2>
+          {!standalone && refresh}
         </div>
-        <p>
-          Прямой ответ проверяет оценку модели по условиям. С инструментом
-          модель получает готовые числа. В этом случае измеряем точность их
-          передачи.
-        </p>
-        {mode === "off" ? (
+        {!enabled ? (
           <p>Доступен численный расчёт. Вызовы модели отключены.</p>
-        ) : protocol !== supported ? (
-          <p role="alert">
-            Сервер не подтвердил протокол values-v2. Запуск отключён.
-          </p>
         ) : (
           <>
             <strong>
@@ -354,46 +548,51 @@ export function Hotspot() {
                 : "Платный режим · deepseek-flash"}
             </strong>
             <p>
-              На каждый способ отведена одна попытка в текущем режиме. Для
-              каждого запуска требуется отдельное подтверждение.
+              На каждой сетке доступна одна попытка для каждого способа. Перед
+              запуском проверьте источник и подтвердите запрос. Сбой не
+              освобождает попытку.
             </p>
             <button
               type="button"
-              onClick={() => void update("check")}
               disabled={busy}
+              onClick={() => void update("check")}
             >
               Проверить источник без запуска
             </button>
-            {checked && (
-              <p role="status">Источник подтверждён. Выберите один опыт.</p>
+            {checked === n && (
+              <p role="status">
+                Источник подтверждён для {n} × {n}. Выберите один опыт.
+              </p>
             )}
             <div className="charts">
               {arms.map((kind) => {
-                const r = runs.find((row) => row.kind === kind);
+                const r = run(kind);
                 return (
-                  <section key={kind}>
-                    <h3>
-                      {title[kind]} · {protocol}
-                    </h3>
+                  <section key={kind} data-testid={"attempt-" + kind}>
+                    <h3>{title[kind]}</h3>
                     <p>
-                      Обязательное поле ответа — <code>values</code>. В нём
-                      ровно 16 чисел. Описание метода не требуется.
+                      {kind === "direct"
+                        ? `Модель возвращает ${n * n} чисел без инструментов. Лимит ответа — ${budget[n]} токенов.`
+                        : "Модель вызывает локальный решатель для выбранной сетки. Лимит ответа — 256 токенов. Массив модели не передаётся."}
                     </p>
                     {r ? (
                       <ArmResult r={r} />
+                    ) : blocked(kind) ? (
+                      <p className="note">
+                        Исход попытки не подтверждён. Нажмите «Обновить
+                        историю». Повтор заблокирован.
+                      </p>
                     ) : (
                       <>
                         <small>
                           {mode === "mock"
                             ? "0 запросов к API"
-                            : kind === "direct"
-                              ? "1 запрос к API"
-                              : "1–2 запроса к API"}
+                            : "1 платный запрос к API"}
                         </small>
                         <button
                           type="button"
                           data-testid={"run-" + kind}
-                          disabled={!checked || busy}
+                          disabled={!enabled || busy || checked !== n}
                           onClick={() => void update(kind)}
                         >
                           {mode === "mock"
@@ -408,69 +607,13 @@ export function Hotspot() {
             </div>
           </>
         )}
-        {mode !== "off" && (
-          <details>
-            <summary>Архив v1</summary>
-            <p>
-              Записи первой версии доступны только для просмотра и выгрузки. Они
-              не входят в графики и таблицу текущего опыта.
-            </p>
-            {archive.length === 0 && <p>В этом режиме записей пока нет.</p>}
-            <div className="charts">
-              {archive.map((r) => (
-                <section key={r.kind}>
-                  <h3>
-                    {title[r.kind]} · v1 · {r.mode}
-                  </h3>
-                  <ArmResult r={r} archive />
-                </section>
-              ))}
-            </div>
-          </details>
-        )}
         {error && <p role="alert">{error}</p>}
-      </article>
-      <article>
-        <div className="bar">
-          <h2>Контрольные узлы</h2>
-          <button className="link" onClick={() => saveStudy(d)}>
-            Скачать расчёт JSON
-          </button>
-        </div>
-        <small>
-          Все координаты лежат в узлах. Оценка чувствительности МКО приведена
-          для каждого значения. Прочерк означает отсутствие ответа.
-        </small>
-        <table>
-          <thead>
-            <tr>
-              <th>x / y</th>
-              <th>
-                МКО
-                <br />
-                оценка
-              </th>
-              <th>Прямой</th>
-              <th>С МКО</th>
-            </tr>
-          </thead>
-          <tbody>
-            {d.points.map(([x, y], i) => (
-              <tr key={i}>
-                <td>
-                  {short(x)} / {short(y)}
-                </td>
-                <td>
-                  {cell(d.values[i])}
-                  <br />
-                  <small>{sci(d.uncertainty[i])}</small>
-                </td>
-                <td>{direct ? cell(direct[i]) : "—"}</td>
-                <td>{assisted ? cell(assisted[i]) : "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        {!standalone && (
+          <>
+            <Archive version="v1" records={page.archive} />
+            <Archive version="v2" records={page.valuesArchive} />
+          </>
+        )}
       </article>
     </div>
   );

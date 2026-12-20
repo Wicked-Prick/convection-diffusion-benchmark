@@ -1,10 +1,6 @@
-import {
-  attemptHotspot,
-  hotspotPage,
-  hotspotRun,
-  exportValues,
-  protocol,
-} from "./hotspot/runs.mjs";
+import { hotspotPage, hotspotRun, exportValues } from "./hotspot/runs.mjs";
+import { fields, protocol } from "./hotspot/field-reference.mjs";
+import { reserveField, fieldRun, fieldRuns } from "./hotspot/field-runs.mjs";
 import { reference } from "./hotspot/reference.mjs";
 import { STEP, TRANSPORT } from "./cases.ts";
 import { createProtection } from "./csrf.mjs";
@@ -101,7 +97,10 @@ export function createApp(db, provider = { mode: "off" }) {
     throw Error(
       "Hotspot mode requires an isolated private Codespaces deployment",
     );
-  if (hotspot) reference();
+  if (hotspot) {
+    reference();
+    fields();
+  }
   const profiles = samples ? loadProfiles() : null;
   const protection = cloud && createProtection(cloud, tunnel);
   return createServer(async (req, res) => {
@@ -169,71 +168,90 @@ export function createApp(db, provider = { mode: "off" }) {
         return send({ ok: true });
       }
       if (req.method === "GET" && path === "/api/hotspot") {
-        const page = hotspot
+        const {
+          mode,
+          runs: valuesArchive,
+          archive,
+        } = hotspot
           ? await hotspotPage(db, provider.mode)
-          : { mode: "off", runs: [], archive: [], protocol };
-        return send({ ...page, data: reference() });
+          : { mode: "off", runs: [], archive: [] };
+        const runs = hotspot ? await fieldRuns(db, mode) : [];
+        return send({
+          mode,
+          protocol,
+          fields: fields(),
+          runs,
+          archive,
+          valuesArchive,
+        });
       }
-      // Original paths only export historical attempts. Neither an old tab nor
-      // an old confirmation can consume a values-v2 slot.
-      const archived = /^\/api\/hotspot\/(direct|assisted)$/.exec(path)?.[1];
-      const current = /^\/api\/hotspot\/values-v2\/(direct|assisted)$/.exec(
+      // Only retrieval is supported for the two generations of 16-point runs.
+      const old = /^\/api\/hotspot\/(values-v2\/)?(direct|assisted)$/.exec(
         path,
-      )?.[1];
-      const arm = archived || current;
-      if (arm) {
+      );
+      const full =
+        /^\/api\/hotspot\/fields-v3\/(16|32|64)\/(direct|assisted)$/.exec(path);
+      if (old || full) {
         if (!hotspot)
           throw new InputError(403, "Запуски третьего опыта отключены");
         if (url.search) throw new InputError(400, "Лишние параметры");
+        const arm = (old || full)[2],
+          n = full ? Number(full[1]) : null;
+        const { mode } = provider;
         if (req.method === "GET") {
-          const row = await hotspotRun(
-            db,
-            provider.mode,
-            arm,
-            Boolean(archived),
-          );
+          const row = full
+            ? await fieldRun(db, mode, arm, n)
+            : await hotspotRun(db, mode, arm, !old[1]);
           if (!row) return send({}, 404);
-          const version = archived ? "" : protocol + "-";
+          const version = full
+            ? protocol + "-n" + n + "-"
+            : old[1]
+              ? "values-v2-"
+              : "";
           res.setHeader(
             "Content-Disposition",
             'attachment; filename="hotspot-v1-' +
               version +
-              provider.mode +
+              mode +
               "-" +
               arm +
               '.json"',
           );
-          if (archived)
-            return send({
-              ...row,
-              case_id: reference().case_id,
-              scope: "16 fixed points",
-            });
-          return send(exportValues(row, reference()));
+          if (full) return send(row);
+          return send(
+            old[1]
+              ? exportValues(row, reference())
+              : {
+                  ...row,
+                  case_id: reference().case_id,
+                  scope: "16 fixed points",
+                },
+          );
         }
         if (req.method === "POST") {
-          if (!current)
+          if (!full)
             throw new InputError(403, "Архив доступен только для чтения");
           const data = await readJson(req);
           if (Object.keys(data).length !== 1 || !Object.hasOwn(data, "confirm"))
             throw new InputError(400, "Проверьте поля запроса");
           if (
             data.confirm !==
-            [provider.mode, reference().case_id, protocol, arm].join("-")
+            [mode, reference().case_id, protocol, n, arm].join("-")
           )
             throw new InputError(
               409,
-              "Подтвердите режим, версию протокола и способ решения",
+              "Подтвердите режим, сетку и способ решения",
             );
-          const result = await attemptHotspot(
-            db,
-            provider,
-            arm,
-            reference().values,
-          );
-          if (!result)
+          const job = await reserveField(db, provider, arm, n);
+          if (!job)
             throw new InputError(409, "Попытка уже занята. Обновите историю.");
-          return send(result, 201);
+          if (mode === "mock") return send(await job.completion, 201);
+          // A long direct reply must not rely on the lifetime of a proxy connection.
+          // On an uncertain DB outcome retain the original reservation. Never resend.
+          job.completion.catch(() =>
+            console.error("Field audit incomplete. Reservation retained."),
+          );
+          return send({ mode, kind: arm, n, protocol, status: "pending" }, 202);
         }
       }
       if (req.method === "POST" && path === "/api") {

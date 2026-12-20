@@ -1,11 +1,18 @@
 // Optional portable numerical viewer. Keep all credentials and run records out.
 import { readFileSync, writeFileSync } from "node:fs";
-import { reference } from "./reference.mjs";
+import { fields, protocol } from "./field-reference.mjs";
 const source = readFileSync(
   new URL("../dist/index.html", import.meta.url),
   "utf8",
 );
-const json = JSON.stringify(reference()).replaceAll("<", "\\u003c");
+const json = JSON.stringify({
+  mode: "off",
+  protocol,
+  fields: fields(),
+  runs: [],
+  archive: [],
+  valuesArchive: [],
+}).replaceAll("<", "\\u003c");
 const offline =
   "<meta http-equiv=\"Content-Security-Policy\" content=\"connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'\"><script type=\"application/json\" id=\"offline-study\">" +
   json +
