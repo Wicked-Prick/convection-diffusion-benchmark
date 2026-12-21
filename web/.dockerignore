@@ -20,3 +20,10 @@ hotspot/*
 !hotspot/*.mjs
 !hotspot/*.tsx
 !hotspot/scenario.json
+!refinement/StepStudy.tsx
+!refinement/StepChart.tsx
+!refinement/step-study.ts
+!refinement/step-protocol.d.mts
+!refinement/step-protocol.mjs
+!refinement/step-*.test.mjs
+!refinement/step-mock.mjs

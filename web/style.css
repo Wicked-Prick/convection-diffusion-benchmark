@@ -348,3 +348,91 @@ button:disabled {
     font-size: inherit;
   }
 }
+
+/* The local seven-grid study never loads the million-cell field into history. */
+nav.step-tabs {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.step-study {
+  margin: 20px auto;
+  max-width: 1080px;
+}
+.step-study h2 {
+  font-size: clamp(21px, 3vw, 29px);
+  margin: 0;
+}
+.step-study .study-columns {
+  display: grid;
+  grid-template-columns: 0.98fr 1.02fr;
+  gap: 18px;
+}
+.step-study .profile-section {
+  margin: 0;
+}
+.step-study article {
+  padding: 16px;
+}
+.step-study table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+  text-align: right;
+}
+.step-study td,
+.step-study th {
+  padding: 9px 3px;
+  border-bottom: 1px solid #d7e2e4;
+}
+.step-study thead,
+.step-study tbody th {
+  color: #085e63;
+}
+.step-study .study-summary p {
+  font-size: 14px;
+  margin: 16px 0 5px;
+}
+.step-study .study-summary .bar {
+  justify-content: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+}
+.step-study .link {
+  padding: 0 5px;
+}
+.step-study details {
+  margin: 12px 0;
+  padding: 10px 0;
+  border-top: 1px solid #cadad7;
+}
+.step-study select {
+  max-width: 220px;
+}
+@media (max-width: 940px) {
+  .step-study {
+    max-width: 620px;
+  }
+  .step-study .study-columns {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 530px) {
+  .step-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+  }
+  .step-study article {
+    padding: 10px 6px;
+  }
+  .step-study table {
+    font-size: clamp(10px, 3.3vw, 14px);
+  }
+  .step-study th,
+  .step-study td {
+    padding: 8px 1px;
+  }
+  .step-study .study-summary {
+    padding: 14px 8px;
+  }
+}

@@ -1,3 +1,4 @@
+import { StepStudy } from "./refinement/StepStudy";
 import { Hotspot } from "./hotspot/Hotspot";
 import { SamplePanel } from "./SamplePanel";
 import { STEP, TRANSPORT, stepGrids, type CaseId } from "./cases";
@@ -78,7 +79,22 @@ function Selector({
     </>
   );
 }
+const archivedStudy = document.getElementById("step-series")?.textContent;
 function App() {
+  if (archivedStudy)
+    return (
+      <main>
+        <header>
+          <b>Лаборатория переноса</b>
+          <span>§ 3.1 · Численное демо</span>
+        </header>
+        <h1>Ступенька 0/100</h1>
+        <StepStudy snapshot={JSON.parse(archivedStudy)} />
+      </main>
+    );
+  return <InteractiveApp />;
+}
+function InteractiveApp() {
   const [caseId, choose] = useState<Selection>(
     standalone ? "hotspot-v1" : STEP,
   );
@@ -367,9 +383,10 @@ function Experiment({
           Метод контрольного объёма · Степенная схема Патанкара · Неявный Эйлер
         </details>
       )}
-      <nav>
+      <nav className={step ? "step-tabs" : undefined}>
         {[
           ["calc", "Расчёт"],
+          ...(step ? [["study", "Серия X–X"]] : []),
           ["history", "История · " + total],
           ["series", "DeepSeek"],
         ].map(([key, title]) => (
@@ -389,6 +406,7 @@ function Experiment({
         ))}
       </nav>
       {message && <p role="alert">{message}</p>}
+      {step && tab === "study" && <StepStudy />}
       {tab === "history" && (
         <article>
           <div className="bar">

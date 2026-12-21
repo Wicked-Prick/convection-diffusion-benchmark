@@ -5,6 +5,7 @@
     "test": "node --test test.mjs",
     "start": "node server.mjs",
     "build": "tsc --noEmit && vite build && npm run study:hotspot",
+    "study:step": "tsc --noEmit && vite build && node refinement/bench-step.mjs dist/step && node refinement/step-mock.mjs dist/step && node refinement/offline-step.mjs dist/step",
     "study:hotspot": "node hotspot/study.mjs && node hotspot/field-study.mjs"
   },
   "type": "module",

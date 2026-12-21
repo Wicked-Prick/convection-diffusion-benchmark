@@ -5,7 +5,7 @@ RUN --mount=type=secret,id=npm_ca \
     if [ -f /run/secrets/npm_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/npm_ca; fi && \
     npm ci --no-audit --no-fund
 COPY . .
-RUN npm test && node --test refinement/sample.test.mjs refinement/method.test.mjs && npm run build && node --test hotspot/*.test.mjs && npm prune --omit=dev --no-audit --no-fund
+RUN npm test && node --test refinement/sample.test.mjs refinement/method.test.mjs refinement/step-*.test.mjs && npm run build && node --test hotspot/*.test.mjs && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:24-bookworm-slim AS runtime
 WORKDIR /app
