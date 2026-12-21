@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { studyGrids } from "../step";
+import { studyGrids } from "../cases";
+import { request } from "../client";
 import { StepChart } from "./StepChart";
 import {
   measureStep,
@@ -89,13 +90,21 @@ export function StepStudy({ snapshot }: { snapshot?: StepData }) {
     lock.current = true;
     fail(false);
     try {
-      const rows: StepRow[] = [];
-      for (const n of studyGrids) {
-        setActive(n);
-        await new Promise((done) => setTimeout(done, 20));
-        rows.push(measureStep(n).row);
+      if (!__STATIC_DEMO__) {
+        setActive(-1);
+        setStudy({
+          runtime: "Сервер · C++ PowerLaw",
+          rows: await request("/measure/step"),
+        });
+      } else {
+        const rows: StepRow[] = [];
+        for (const n of studyGrids) {
+          setActive(n);
+          await new Promise((done) => setTimeout(done, 20));
+          rows.push(measureStep(n).row);
+        }
+        setStudy({ runtime: "Этот браузер · TypeScript", rows });
       }
-      setStudy({ runtime: "Этот браузер · performance.now()", rows });
     } catch {
       fail(true);
     } finally {
@@ -109,9 +118,13 @@ export function StepStudy({ snapshot }: { snapshot?: StepData }) {
         <h2>Семь сеток · сечение X–X</h2>
         <button onClick={time} disabled={active !== 0}>
           {active
-            ? "Сетка " + active + " × " + active + "…"
+            ? active === -1
+              ? "Расчёт на сервере…"
+              : "Сетка " + active + " × " + active + "…"
             : study
-              ? "Измерить на этом устройстве"
+              ? __STATIC_DEMO__
+                ? "Измерить на этом устройстве"
+                : "Повторить замер C++"
               : "Рассчитать семь сеток"}
         </button>
       </div>
@@ -122,14 +135,15 @@ export function StepStudy({ snapshot }: { snapshot?: StepData }) {
       </p>
       {!study && (
         <p>
-          МКО решает стационарную задачу в браузере. Будут рассчитаны полные
-          поля от 10 × 10 до 1000 × 1000. Данные не отправляются на сервер.
+          PowerLaw ·{" "}
+          {__STATIC_DEMO__ ? "TypeScript в браузере" : "C++ на сервере"}. Будут
+          рассчитаны полные поля от 10 × 10 до 1000 × 1000. Без запросов к
+          модели.
         </p>
       )}
       {failure && (
         <p role="alert">
-          Измерение не удалось. Проверьте доступность точного таймера в
-          браузере.
+          Измерение не удалось. Проверьте доступность решателя.
         </p>
       )}
       {study && (

@@ -1,9 +1,7 @@
-import { centres, stepGrids } from "./cases.ts";
-import { errors } from "./solver.ts";
+import { centres, studyGrids } from "./cases.ts";
+import { stepResult } from "./results.ts";
 
-// Larger fields belong to the local benchmark, never to the history API.
-export const studyGrids = Object.freeze([...stepGrids, 200, 500, 1000]);
-
+export { studyGrids } from "./cases.ts";
 // Cell-centred steady FV balance. At zero conductance the power-law
 // coefficient reduces to max(-F,0). Both inflows have magnitude 2h.
 // Sweep from the two inlets, without imposing data on outflow faces.
@@ -25,24 +23,7 @@ export function sweepStep(n: number, field: Float64Array) {
 }
 
 export function solveStep(n: number) {
-  const axis = centres(n);
+  centres(n);
   const field = Array.from(sweepStep(n, new Float64Array(n * n)));
-  const exact = axis.flatMap((y) =>
-    axis.map((x) => (y > x ? 100 : y < x ? 0 : 50)),
-  );
-  // X–X runs from (0,1) to (1,0), perpendicular to the discontinuity.
-  const section = axis.map((x, i) => {
-    const j = n - 1 - i;
-    const p = j * n + i;
-    return { x, y: axis[j], numerical: field[p], exact: exact[p] };
-  });
-  return {
-    n,
-    t: null,
-    dt: null,
-    field,
-    exact,
-    section,
-    ...errors(field, exact),
-  };
+  return stepResult(n, field);
 }

@@ -1,6 +1,6 @@
 import { ChartDownloads } from "./ChartDownloads";
 import { stepGrids } from "./cases";
-import { solveStep } from "./step";
+import type { solveStep } from "./step";
 import { stepPlan } from "./step-plan";
 
 export function StepPlan({ n }: { n: number }) {
@@ -24,17 +24,17 @@ export function StepPlan({ n }: { n: number }) {
 
 const palette = ["#b5430d", "#6745a6", "#007266", "#1673c4"];
 // Each curve uses its own grid centres. Do not interpolate onto a shared grid.
-const profiles = stepGrids.map((n) => solveStep(n).section);
-const csv = [
-  "n,x,y,phi_upwind,phi_exact",
-  ...profiles.flatMap((section) =>
-    section.map((p) =>
-      [section.length, p.x, p.y, p.numerical, p.exact].join(","),
+export type Profiles = ReturnType<typeof solveStep>["section"][];
+export function StepProfile({ profiles }: { profiles: Profiles }) {
+  const csv = [
+    "n,x,y,phi_upwind,phi_exact",
+    ...profiles.flatMap((section) =>
+      section.map((p) =>
+        [section.length, p.x, p.y, p.numerical, p.exact].join(","),
+      ),
     ),
-  ),
-].join("\r\n");
+  ].join("\r\n");
 
-export function StepProfile() {
   const x = (v: number) => 60 + 660 * v;
   const y = (v: number) => 318 - 2.6 * v;
   return (

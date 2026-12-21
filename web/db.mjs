@@ -1,8 +1,7 @@
 import { STEP, TRANSPORT } from "./cases.ts";
-import { solveStep } from "./step.ts";
+import { calculateStep, calculate } from "./native/run.mjs";
 import knex from "knex";
 import { readdir, readFile } from "node:fs/promises";
-import { solve } from "./solver.ts";
 
 export function connect(connection, searchPath) {
   if (!connection) throw Error("Задайте DATABASE_URL");
@@ -24,10 +23,10 @@ export async function migrate(db) {
   });
 }
 export async function save(db, n, dt, t) {
-  return insertExperiment(db, TRANSPORT, solve(n, dt, t));
+  return insertExperiment(db, TRANSPORT, await calculate(n, dt, t));
 }
 export async function saveStep(db, n) {
-  return insertExperiment(db, STEP, solveStep(n));
+  return insertExperiment(db, STEP, await calculateStep(n));
 }
 async function insertExperiment(db, case_id, result) {
   const { n, dt, t } = result;

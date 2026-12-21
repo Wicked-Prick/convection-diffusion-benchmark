@@ -1,3 +1,6 @@
+import { TRANSPORT } from "./cases.ts";
+import { providerMeta } from "./history.mjs";
+import { checkedField } from "./field.ts";
 import { timeFor, serializeRequest } from "./prompt.mjs";
 import { save } from "./db.mjs";
 import { validate } from "./validate.mjs";
@@ -90,7 +93,7 @@ export async function attempt(db, provider, slot, timeout = timeoutMs) {
     endpoint: mode === "live" ? endpoint : null,
     timeoutMs: timeout,
     protocol: "pde-v1",
-    solver: "power-law-v1",
+    solver: job.reference.fieldMeta?.engine ?? "power-law-v1",
     node: process.version,
   };
   const record = { status: "network", metadata };
@@ -118,8 +121,20 @@ export async function attempt(db, provider, slot, timeout = timeoutMs) {
     }
   } catch (e) {
     if (signal.aborted || e.name === "TimeoutError") record.status = "timeout";
+    metadata.reason =
+      record.status === "invalid"
+        ? ["choices", "incomplete", "format", "field", "overflow"].includes(
+            e.message,
+          )
+          ? e.message
+          : "json"
+        : record.status;
   }
   record.ms = Math.round(performance.now() - start);
+  const grid = { case_id: TRANSPORT, ...job.reference };
+  metadata.fieldMeta = providerMeta(grid, { mode, ...record });
+  if (record.status === "valid")
+    checkedField(grid, metadata.fieldMeta, record.result.field);
   await db("runs").where({ id: job.id }).update(record);
   return { experiment: job.experiment, mode, slot, status: record.status };
 }

@@ -135,14 +135,16 @@ test("paired-v1: CSRF, five mock exports, durable reservations and concurrent li
       assert.equal(await again.launch(id), 409);
     }
 
-    // The first fake call blocks to expose the cross-slot race. It times out;
+    // Reservation returns 202 before the worker prepares the reference.
     // The first gets a short counted response. The second times out and
     // blocks all subsequent dispatches, even from a new process.
+    const dispatched = Promise.withResolvers();
     let calls = 0;
     const fake = {
       mode: "live",
       async send() {
         if (++calls === 1) {
+          dispatched.resolve();
           await gate.promise;
           return Response.json({
             model: "deepseek-flash",
@@ -170,6 +172,7 @@ test("paired-v1: CSRF, five mock exports, durable reservations and concurrent li
     const restart = await start(fake);
     assert.equal(await restart.launch(ids[1]), 409);
     assert.equal(await restart.launch(ids[0]), 409);
+    await Promise.race([dispatched.promise, delay(5000, undefined, { ref: false })]);
     assert.equal(calls, 1);
     gate.resolve();
     for (const i of [0, 1]) {

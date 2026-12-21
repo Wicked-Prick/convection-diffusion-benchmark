@@ -12,7 +12,7 @@ namespace dif
             double Fe, Fw, Fs, Fn, De, Dw, Dn, Ds;
             double DENSe, DENSw, DENSn, DENSs;
         public:       
-            virtual void coeff_of_conduct();
+            void coeff_of_conduct(int i, int j);
             virtual void neighbor_coeff() = 0;
             virtual void solve();
             virtual double alpha_param(double );
@@ -22,12 +22,8 @@ namespace dif
 
     class Power_law : virtual public Dif
     {
-        private:
-            double max_Fw, max_Fe, max_Fs, max_Fn;
-            double acof_w, acof_e, acof_s, acof_n;
         public:
             void neighbor_coeff();
-            double acof(double x, double y);
             Power_law(): Dif(){};
     };
 

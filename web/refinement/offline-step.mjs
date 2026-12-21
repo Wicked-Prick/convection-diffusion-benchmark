@@ -18,7 +18,7 @@ if (
 )
   throw Error("invalid study");
 const original = readFileSync(
-  new URL("../dist/index.html", import.meta.url),
+  new URL("../dist-static/index.html", import.meta.url),
   "utf8",
 );
 const head = '<html lang="ru">';

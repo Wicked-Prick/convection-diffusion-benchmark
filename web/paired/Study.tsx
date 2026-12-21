@@ -151,7 +151,11 @@ export function Study({
           onClick={() =>
             action(async () => {
               await new Promise((r) => setTimeout(r, 40));
-              setRows(ids.map(measure));
+              setRows(
+                __STATIC_DEMO__
+                  ? ids.map(measure)
+                  : await request("/measure/paired"),
+              );
               deviceSet(true);
             })
           }
@@ -159,7 +163,9 @@ export function Study({
           {busy
             ? "Подождите…"
             : rows.length
-              ? "Измерить на этом устройстве"
+              ? __STATIC_DEMO__
+                ? "Измерить на этом устройстве"
+                : "Повторить замер C++"
               : "Рассчитать шесть полей"}
         </button>
         {snapshot && device && (
@@ -178,7 +184,9 @@ export function Study({
         <>
           <p>
             {device
-              ? "Локальный замер в браузере"
+              ? __STATIC_DEMO__
+                ? "Замер в браузере · TypeScript"
+                : "Сервер · C++ PowerLaw"
               : snapshot?.node + " · " + snapshot?.cpu}
             . Нажмите на сетку для загрузки CSV. Пустые ячейки означают
             отсутствие измерения.

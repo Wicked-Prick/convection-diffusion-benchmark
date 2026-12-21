@@ -75,6 +75,7 @@ T(M) = (4U(M,720) − U(M,360))/3. Затем берём (4T(512) − T(256))/3.
 ```sh
 npm ci
 npm run build
+npm run build:static
 node --test test.mjs refinement/sample.test.mjs refinement/method.test.mjs hotspot/*.test.mjs
 node hotspot/offline.mjs dist/hotspot-fields.html
 python3 -m venv /tmp/hotspot-check

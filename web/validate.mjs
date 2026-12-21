@@ -1,4 +1,5 @@
-import { errors } from "./solver.ts";
+import { finiteField } from "./field.ts";
+import { errors } from "./results.ts";
 export function parseField(raw) {
   const data = JSON.parse(raw);
   if (!Array.isArray(data?.choices) || data.choices.length !== 1)
@@ -13,12 +14,7 @@ export function parseField(raw) {
   )
     throw Error("format");
   const { values } = JSON.parse(text);
-  if (
-    !Array.isArray(values) ||
-    values.length !== 64 ||
-    !values.every(Number.isFinite)
-  )
-    throw Error("field");
+  if (!finiteField(values, 8, 8)) throw Error("field");
   return values;
 }
 export function validate(raw, reference) {

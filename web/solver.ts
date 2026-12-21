@@ -1,11 +1,6 @@
-// Cell-centred FVM, x varies fastest. Factor once, solve at each time step.
-export function errors(a: number[], b: number[]) {
-  const d = a.map((v, i) => Math.abs(v - b[i]));
-  return {
-    rmse: Math.sqrt(d.reduce((s, x) => s + x * x, 0) / d.length),
-    max: Math.max(...d),
-  };
-}
+// Archived TypeScript LU, only for migration checks and offline builds.
+import { errors } from "./results.ts";
+export { errors } from "./results.ts";
 // The benchmark calls precisely this path without the optional observer.
 // Every call includes assembly, factorisation and all backward Euler steps.
 export function solveNumerical(

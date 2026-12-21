@@ -9,7 +9,7 @@ import { hotspotPage, hotspotRun, exportValues } from "./hotspot/runs.mjs";
 import { fields, protocol } from "./hotspot/field-reference.mjs";
 import { reserveField, fieldRun, fieldRuns } from "./hotspot/field-runs.mjs";
 import { reference } from "./hotspot/reference.mjs";
-import { STEP, TRANSPORT } from "./cases.ts";
+import { STEP, TRANSPORT, stepGrids } from "./cases.ts";
 import { createProtection } from "./csrf.mjs";
 import {
   sampleIds,
@@ -20,13 +20,35 @@ import {
 import { attempt } from "./series.mjs";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
+import { historyView, nativeView } from "./history.mjs";
 import { save, saveStep } from "./db.mjs";
-import { solve } from "./solver.ts";
+import {
+  compute,
+  calculateStep,
+  calculate,
+  SolverError,
+} from "./native/run.mjs";
 
-const convergence = [8, 16, 32, 64].map((n) => {
-  const { rmse, max } = solve(n, 0.005, 0.25);
-  return { n, rmse, max };
-});
+// Only fixed previews are cached. Rejected calculations never poison the cache.
+const cache = new Map();
+function cached(key, make) {
+  if (!cache.has(key))
+    cache.set(
+      key,
+      make().catch((error) => {
+        cache.delete(key);
+        throw error;
+      }),
+    );
+  return cache.get(key);
+}
+async function previews(caseId) {
+  if (caseId === TRANSPORT)
+    return { preview: await calculate(16, 0.005, 0.25) };
+  const rows = [];
+  for (const size of stepGrids) rows.push(await calculateStep(size));
+  return { preview: rows[0], profiles: rows.map((row) => row.section) };
+}
 const pageSize = 10;
 class InputError extends Error {
   constructor(status, message) {
@@ -392,6 +414,19 @@ export function createApp(db, provider = { mode: "off" }) {
         return send(result, 201);
       }
       if (req.method !== "GET") return send({}, 405);
+      if (path === "/api/preview" && requestedCase) {
+        const { preview, profiles } = await cached(requestedCase, () =>
+          previews(requestedCase),
+        );
+        return send({
+          preview: nativeView({ case_id: requestedCase, ...preview }, preview),
+          profiles,
+        });
+      }
+      if (path === "/api/measure/step")
+        return send(await compute({ kind: "series" }));
+      if (path === "/api/measure/paired")
+        return send(await compute({ kind: "paired" }));
       if (path === "/api/health") {
         await db.raw("select 1");
         return send({ ok: true });
@@ -431,7 +466,12 @@ export function createApp(db, provider = { mode: "off" }) {
           total: Number(count.total),
           items,
           case_id,
-          convergence: case_id === STEP ? [] : convergence,
+          convergence:
+            case_id === STEP
+              ? []
+              : await cached("convergence", () =>
+                  compute({ kind: "convergence" }),
+                ),
           codespaces: Boolean(cloud),
           sampleMode: samples ? provider.mode : "off",
           pairedMode: paired ? provider.mode : "off",
@@ -448,12 +488,14 @@ export function createApp(db, provider = { mode: "off" }) {
           id <= 2147483647 && (await db("experiments").where({ id }).first());
         if (!exp || (requestedCase && exp.case_id !== requestedCase))
           return send({ error: "Расчёт не найден" }, 404);
-        return send({
-          ...exp,
-          runs: paired
-            ? []
-            : await db("runs").where({ experiment: id }).orderBy("slot"),
-        });
+        const runs = paired
+          ? []
+          : await db("runs").where({ experiment: id }).orderBy("slot");
+        return send(
+          url.searchParams.get("format") === "field-v1"
+            ? historyView(exp, runs)
+            : { ...exp, runs },
+        );
       }
       if (path === "/")
         return send(
@@ -463,6 +505,7 @@ export function createApp(db, provider = { mode: "off" }) {
         );
       return send({}, 404);
     } catch (e) {
+      if (e instanceof SolverError) return send({ error: e.message }, 503);
       if (e instanceof InputError) return send({ error: e.message }, e.status);
       if (e instanceof RangeError && e.message.startsWith("Проверьте"))
         return send({ error: e.message }, 400);

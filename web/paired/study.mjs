@@ -98,7 +98,7 @@ save("summary.csv", summary.join("\r\n") + "\r\n");
 console.log(summary.join("\n"));
 if (process.env.PAIRED_DATA_ONLY !== "1") {
   const html = readFileSync(
-      new URL("../dist/index.html", import.meta.url),
+      new URL("../dist-static/index.html", import.meta.url),
       "utf8",
     ),
     head = '<html lang="ru">';

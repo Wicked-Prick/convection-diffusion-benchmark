@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fields, protocol } from "./field-reference.mjs";
 const source = readFileSync(
-  new URL("../dist/index.html", import.meta.url),
+  new URL("../dist-static/index.html", import.meta.url),
   "utf8",
 );
 const json = JSON.stringify({

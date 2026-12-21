@@ -33,3 +33,10 @@ paired/*
 !paired/*.ts
 !paired/*.mjs
 !paired/*.d.mts
+!native/
+native/*
+!native/*.cpp
+!native/*.hpp
+!native/*.mjs
+!native/build.sh
+!refinement/step-metrics.ts

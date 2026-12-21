@@ -1,3 +1,4 @@
+#include "web/native/power_law.hpp"
 #include "var.h"
 #include "dif.h"
 #include <iostream>
@@ -12,87 +13,28 @@ using namespace std;
 using namespace dif;
 using namespace var;
 
-void Dif::coeff_of_conduct()
+void Dif::coeff_of_conduct(int i, int j)
 {
-    int i, j;
-                //#pragma omp parallel for private(i, Dw, De, Ds, Dn, Fw, Fe, Fs, Fn) default(shared)
-    for( j = 1; j < M2; ++j)
-    {
-        for( i = 1; i < L2; ++i)
-        {
-            Dw = GAMI[i][j] * YCV[j] / XDIF[i];
-            De = GAMI[i + 1][j] * YCV[j] / XDIF[i + 1];
-            Ds = GAMJ[i][j] * XCV[i] / YDIF[j];
-            Dn = GAMJ[i][j + 1] * XCV[i] / YDIF[j + 1];    
-            DENSw = RHO[i - 1][j] + (RHO[i][j] - RHO[i - 1][j]) * (XU[i] - X[i - 1]) / XDIF[i];
-            DENSe = RHO[i][j] + (RHO[i + 1][j] - RHO[i][j]) * (XU[i + 1] - X[i]) / XDIF[i + 1];
-            DENSs = RHO[i][j - 1] + (RHO[i][j] - RHO[i][j - 1]) * (YV[j] - Y[j - 1]) / YDIF[j];
-            DENSn = RHO[i][j] + (RHO[i][j + 1] - RHO[i][j]) * (YV[j + 1] - Y[j]) / YDIF[j + 1];   
-            Fw = DENSw * U[i][j] * YCV[j];
-            Fe = DENSe * U[i][j] * YCV[j];
-            Fs = DENSs * V[i][j] * XCV[i];
-            Fn = DENSn * V[i][j] * XCV[i];         
-        }
-    } 
+    Dw = GAMI[i][j] * YCV[j] / XDIF[i];
+    De = GAMI[i + 1][j] * YCV[j] / XDIF[i + 1];
+    Ds = GAMJ[i][j] * XCV[i] / YDIF[j];
+    Dn = GAMJ[i][j + 1] * XCV[i] / YDIF[j + 1];
+    DENSw = RHO[i - 1][j] + (RHO[i][j] - RHO[i - 1][j]) * (XU[i] - X[i - 1]) / XDIF[i];
+    DENSe = RHO[i][j] + (RHO[i + 1][j] - RHO[i][j]) * (XU[i + 1] - X[i]) / XDIF[i + 1];
+    DENSs = RHO[i][j - 1] + (RHO[i][j] - RHO[i][j - 1]) * (YV[j] - Y[j - 1]) / YDIF[j];
+    DENSn = RHO[i][j] + (RHO[i][j + 1] - RHO[i][j]) * (YV[j + 1] - Y[j]) / YDIF[j + 1];
+    Fw = DENSw * U[i][j] * YCV[j];
+    Fe = DENSe * U[i][j] * YCV[j];
+    Fs = DENSs * V[i][j] * XCV[i];
+    Fn = DENSn * V[i][j] * XCV[i];
 }
 
 void Dif::solve()
 {
-    int i, j;
-    //---------------- X_dir ------------->
-                //#pragma omp parallel for private(i)
-    for(j = 1; j < M2; ++j)
-    {
-        for(i = 1;i < L2; ++i)
-        {
-            TEMPS[i][j] = B[i][j] + AJM[i][j] * T[i][j - 1] + AJP[i][j] * T[i][j + 1];
-        }
-    }
-    
-    //#pragma omp parallel for private(i, DENOM, PT, QT) 
-    for(j = 1; j < M2; ++j)
-    {
-        PT[0] = 0.;
-        QT[0] = T[0][j];
-        for(i = 1; i < L2; ++i)
-        {
-            DENOM = AP[i][j] - PT[i - 1] * AIM[i][j];
-            PT[i] = AIP[i][j] / (DENOM + 1.e-30);
-            QT[i] = (TEMPS[i][j] + AIM[i][j] * QT[i - 1]) / (DENOM + 1.e-30);
-        }
-
-        for(i = L2 - 1; i >= 1; --i)
-        {
-            T[i][j] = T[i + 1][j] * PT[i] + QT[i];
-        }
-    }
-    //----------------Y_dir ------------->
-    //#pragma omp parallel for private(i)
-    for(j = 1; j < M2; ++j)
-    {
-        for( i = 1;i < L2; ++i)
-        {
-            TEMPS[i][j] = B[i][j] + AIM[i][j] * T[i - 1][j] + AIP[i][j] * T[i + 1][j];
-        }
-    }
-    
-    //#pragma omp parallel for private(j, DENOM, PT, QT) 
-    for(i = 1; i < L2; ++i)
-    {
-        PT[0] = 0.;
-        QT[0] = T[i][0];
-        for( j = 1; j < M2; ++j)
-        {
-            DENOM = AP[i][j] - PT[j - 1] * AJM[i][j];
-            PT[j] = AJP[i][j] / (DENOM + 1.e-30);
-            QT[j] = (TEMPS[i][j] + AJM[i][j] * QT[j - 1]) / (DENOM + 1.e-30);
-        }
-        for( j = M2 - 1; j >= 1; --j)
-        {
-            T[i][j] = T[i][j + 1] * PT[j] + QT[j];
-        }
-    }
-}   
+    power::Sweeps lines{L2, M2, T, TEMPS, B, AP, AIM, AIP, AJM, AJP, PT, QT};
+    lines.x();
+    lines.y();
+}
 
 double Dif::alpha_param(double f)
 {
@@ -169,40 +111,18 @@ void Dif::gamsor()
     } */
 }
 
-double Power_law::acof(double x, double y)
-{
-    return (x == 0) ? 0 : dmax1(0., pow(1. - 0.1 * fabs(y / x), 5)); 
-}
-
 void Power_law::neighbor_coeff()
 {
-    #pragma omp parallel for private(AP0, DT) default(shared)
-    for(int j = 1; j < M2 ; ++j)
-    {
-        for(int i = 1; i < L2 ; ++i)
-        {
-            max_Fw = dmax1(0., Fw);
-            max_Fe = dmax1(0., -Fe);
-            max_Fs = dmax1(0., Fs);
-            max_Fn = dmax1(0., -Fn);
-
-            acof_w = acof(Dw, Fw);
-            acof_e = acof(De, Fe);
-            acof_s = acof(Ds, Fs);
-            acof_n = acof(Dn, Fn);
-
-            AIM[i][j] = Dw * acof_w + max_Fw;
-            AIP[i][j] = De * acof_e + max_Fe;
-            AJM[i][j] = Ds * acof_s + max_Fs;
-            AJP[i][j] = Dn * acof_n + max_Fn;          
-        }
-    }
-    #pragma omp parallel for  
     for(int j = 1; j < M2; ++j)
     {
         for(int i = 1; i < L2; ++i)
         {
-            AP0 = RHO[i][j] * XCV[i] * YCV[j] / DT;
+            coeff_of_conduct(i, j);
+            AIM[i][j] = power::neighbor(Dw, Fw);
+            AIP[i][j] = power::neighbor(De, -Fe);
+            AJM[i][j] = power::neighbor(Ds, Fs);
+            AJP[i][j] = power::neighbor(Dn, -Fn);
+            const double AP0 = RHO[i][j] * XCV[i] * YCV[j] / DT;
             AP[i][j] = - APS[i][j] + AIM[i][j] + AIP[i][j]
                         + AJM[i][j] + AJP[i][j] + AP0; 
             B[i][j] = CON[i][j] + AP0 * T0[i][j];             
@@ -217,6 +137,7 @@ void QUICK::neighbor_coeff()
     {
         for(int i = 1; i < L2 ; ++i)
         {
+            coeff_of_conduct(i, j);
             alpha_w = alpha_param(Fw);
             alpha_e = alpha_param(Fe);
             alpha_s = alpha_param(Fs);
@@ -267,6 +188,7 @@ void TVD::neighbor_coeff()
     {
         for( int i = 1; i < L2 ; ++i)
         {
+            coeff_of_conduct(i, j);
             max_Fw = dmax1(0., Fw);
             max_Fe = dmax1(0., -Fe);
             max_Fs = dmax1(0., Fs);
@@ -414,17 +336,18 @@ void start()
     {
         for(int i = 0; i < L1; ++i)
         {
+            RHO[i][j] = 1.;
             T0[i][j] = 0.;
             T[i][j] = T0[i][j];
         }
     }
     for(int j = 0; j < M1; ++j)
     {
-        T[1][j] = 100.;
+        T[0][j] = 100.;
     }
     for(int i = 0; i < L1; ++i)
     {
-        T[i][M1] = 100.;
+        T[i][M1 - 1] = 100.;
     }
 
     for(int j = 0; j < M1; ++j)
@@ -500,7 +423,7 @@ void grid1(int n,  double a, double b, vector <double> &cv, vector <double> &nod
         node[i] = 0.5*(cv[i + 1] + cv[i]);
     }
     
-    node[n] = cv[n];  
+    node[n - 1] = cv[n - 1];
 }
 
 void output()
@@ -514,7 +437,7 @@ void output()
         {
             //RET = fan(X,Y,TIME);   
             delT = dmax1(delT, fabs(T[i][j] -  Ta[i][j]));
-            delT1 = dmax1(delT1, 100. * fabs((T[i][j] -  Ta[i][j]) /  Ta[i][j]));
+            if (Ta[i][j] != 0.) delT1 = dmax1(delT1, 100. * fabs((T[i][j] -  Ta[i][j]) /  Ta[i][j]));
         }
     }
     
@@ -531,7 +454,7 @@ void rt()
     {
         for(int i = 1; i < L2; ++i)
         {
-            RMAX = dmax1(RMAX, fabs(1. - T[i][j] / T1[i][j]));
+            RMAX = dmax1(RMAX, fabs(T[i][j] - T1[i][j]) / max(1., fabs(T1[i][j])));
         }
     }
     std::cout << RMAX << endl;
@@ -543,7 +466,7 @@ void allfile()
     ost.setf(ios::scientific);
     ost.open("all.dat");
     ost << "VARIABLES = X, Y, T, Ta, delT" << endl;
-    ost << "zone i = " << L1 << "\t" << ", j = " << M1 << "\t" << ", f=point " << endl;
+    ost << "zone i = " << L2 - 1 << ", j = 1, f=point " << endl;
     
     /*for(int j = 1; j < M2; ++j)
     {
@@ -554,7 +477,7 @@ void allfile()
             RET[i]  << "\t\t" << fabs(T[i][j] - RET[i] ) << endl; 
         }
     }*/
-    int j = M2;
+    int j = M2 - 1;
     for(int i = 1; i < L2; ++i)
     { 
             ost << X[i] << "\t" << Y[j] << "\t" << T[i][j] << "\t\t" << 
@@ -568,8 +491,6 @@ int main()
 {
     double ftime, etime, exec_time;
     Power_law pw;
-    QUICK qk;
-    TVD tvd;
     start();
     ftime = omp_get_wtime(); 
 
@@ -578,12 +499,13 @@ int main()
         TIME += DT;
         RMAX = 1.;
         
+        int iterations = 0;
         while (RMAX > eps)
         {    
-           T1 = T; 
-           pw.coeff_of_conduct();
-           pw.neighbor_coeff();
+           if (++iterations > 4096) return 1;
+           T1 = T;
            pw.gamsor();
+           pw.neighbor_coeff();
            pw.solve();
            rt();
         }

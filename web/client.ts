@@ -1,3 +1,4 @@
+import type { FieldResult } from "./field";
 import type { CaseId } from "./cases";
 import type { solveStep } from "./step";
 import type { solve } from "./solver";
@@ -19,16 +20,31 @@ export type Run = {
   status: string;
   experiment: number;
   ms: number | null;
-  result?: { field: number[]; exact: Metrics; fvm: Metrics };
+  solution?: FieldResult;
+  result?: { field?: number[]; exact: Metrics; fvm: Metrics };
 };
+type Display<T> = Omit<T, "field"> &
+  (
+    | { solution: FieldResult & { status: "valid" }; field?: never }
+    | { field: number[]; solution?: never }
+  );
+export type Smooth = Display<ReturnType<typeof solve>>;
 export type View = {
   id: number;
   case_id: CaseId;
-  result: ReturnType<typeof solve> | ReturnType<typeof solveStep>;
+  result: Smooth | Display<ReturnType<typeof solveStep>>;
   runs: Run[];
 };
 export const standalone = document.getElementById("offline-study")?.textContent;
-export const local = Boolean(standalone) || location.protocol === "file:";
+export const local = __STATIC_DEMO__;
+export function modelValues(run?: Run) {
+  if (run?.status !== "valid") return;
+  return run.solution
+    ? run.solution.status === "valid"
+      ? run.solution.values
+      : undefined
+    : run.result?.field;
+}
 async function exchange(path: string, body?: object, token?: string) {
   const r = await fetch("/api" + path, {
     mode: "same-origin",

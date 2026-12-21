@@ -1,6 +1,7 @@
 import { plan, slots, inputReserve, version } from "./plan.mjs";
-import { reference } from "./numerics.ts";
-import { errors } from "../solver.ts";
+import { compute, engine } from "../native/run.mjs";
+import { STEP, TRANSPORT } from "../cases.ts";
+import { errors } from "../results.ts";
 export { slots };
 const count = (x) => Number.isSafeInteger(x) && x >= 0 && x <= 2_000_000;
 // Never export arbitrary provider properties, prose or unsuccessful values.
@@ -164,6 +165,15 @@ export async function runOne(id, provider, timeoutMs = 600000) {
     throw RangeError("disabled");
   const { mode } = provider,
     { n, task, request } = plan(id);
+  // Compute independently before any billable dispatch.
+  const baseline =
+    mode === "live"
+      ? await compute(
+          task === "step"
+            ? { kind: STEP, n }
+            : { kind: TRANSPORT, n, dt: 0.005, t: 0.05 },
+        )
+      : null;
   const created = new Date().toISOString();
   const audit = {
     id,
@@ -235,10 +245,10 @@ export async function runOne(id, provider, timeoutMs = 600000) {
       // Test doubles prove parsing only. They cannot contribute scores or fields.
       if (result.values && mode === "live") {
         audit.values = result.values;
-        const { exact, solve } = reference(id);
+        audit.solver = engine;
         audit.metrics = {
-          exact: errors(result.values, exact),
-          powerlaw: errors(result.values, Array.from(solve())),
+          exact: errors(result.values, baseline.exact),
+          powerlaw: errors(result.values, baseline.field),
         };
       }
     }

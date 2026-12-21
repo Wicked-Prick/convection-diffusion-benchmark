@@ -1,7 +1,7 @@
+import { finiteField } from "./field";
 import { useState } from "react";
 import { ChartDownloads } from "./ChartDownloads";
-import type { Run } from "./client";
-import type { solve } from "./solver";
+import { modelValues, type Run, type Smooth } from "./client";
 function fieldColor(value: number, limit: number) {
   const color = value < 0 ? "#184d91" : "#df4921";
   return (
@@ -95,21 +95,17 @@ export function TransportProfile({
   result,
   run,
 }: {
-  result: ReturnType<typeof solve>;
+  result: Smooth;
   run?: Run;
 }) {
-  const { n, t, dt, field, exact } = result;
+  const { n, t, dt, exact } = result;
+  const field = result.solution?.values ?? result.field!;
   const row = Math.floor(n / 2);
   const y = (row + 0.5) / n;
   const section = (a: number[]) => a.slice(row * n, (row + 1) * n);
   const x = Array.from({ length: n }, (_, i) => (i + 0.5) / n);
-  const model = run?.result?.field;
-  const valid =
-    run?.status === "valid" &&
-    n === 8 &&
-    Array.isArray(model) &&
-    model.length === n * n &&
-    Array.from(model).every(Number.isFinite);
+  const model = modelValues(run);
+  const valid = run?.status === "valid" && n === 8 && finiteField(model, n, n);
   const fvm = section(field);
   const analytical = section(exact);
   if (valid && run.mode === "live") {

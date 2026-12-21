@@ -4,7 +4,7 @@ import { Hotspot } from "./hotspot/Hotspot";
 import { SamplePanel } from "./SamplePanel";
 import { STEP, TRANSPORT, stepGrids, type CaseId } from "./cases";
 import { solveStep } from "./step";
-import { StepPlan, StepProfile } from "./StepView";
+import { StepPlan, StepProfile, type Profiles } from "./StepView";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Field, Plot, TransportProfile, fmt } from "./charts";
@@ -12,6 +12,7 @@ import { solve } from "./solver";
 import {
   local,
   standalone,
+  modelValues,
   request,
   type Mode,
   type Item,
@@ -21,8 +22,8 @@ import {
 import "./style.css";
 
 const grids = [8, 16, 32, 64];
-const previews = { [STEP]: solveStep(10), [TRANSPORT]: solve(16, 0.005, 0.25) };
-const localCurve = local
+
+const localCurve = __STATIC_DEMO__
   ? grids.map((n) => {
       const { rmse, max } = solve(n, 0.005, 0.25);
       return { n, rmse, max };
@@ -59,7 +60,7 @@ function Selector({
           {standalone
             ? "Численное демо"
             : local
-              ? "Локальная история"
+              ? "Автономное демо · TypeScript"
               : "PostgreSQL 15"}
         </span>
       </header>
@@ -84,7 +85,7 @@ function Selector({
 const archivedStudy = document.getElementById("step-series")?.textContent;
 function App() {
   const paired = document.getElementById("paired-study")?.textContent;
-  if (paired)
+  if (__STATIC_DEMO__ && paired)
     return (
       <main>
         <header>
@@ -94,7 +95,7 @@ function App() {
         <Study online={false} snapshot={JSON.parse(paired)} />
       </main>
     );
-  if (archivedStudy)
+  if (__STATIC_DEMO__ && archivedStudy)
     return (
       <main>
         <header>
@@ -125,17 +126,43 @@ function InteractiveApp() {
         <Hotspot />
       </main>
     );
-  return <Experiment key={caseId} caseId={caseId} choose={choose} />;
+  return <Preview key={caseId} caseId={caseId} choose={choose} />;
 }
-function Experiment({
-  caseId,
-  choose,
-}: {
-  caseId: CaseId;
-  choose: (id: Selection) => void;
-}) {
+
+type Props = { caseId: CaseId; choose: (id: Selection) => void };
+type Initial = { preview: View["result"]; profiles?: Profiles };
+function Preview({ caseId, choose }: Props) {
+  const [initial, set] = useState<Initial>();
+  const [failure, fail] = useState("");
+  useEffect(() => {
+    if (__STATIC_DEMO__) {
+      set(
+        caseId === STEP
+          ? {
+              preview: solveStep(10),
+              profiles: stepGrids.map((n) => solveStep(n).section),
+            }
+          : { preview: solve(16, 0.005, 0.25) },
+      );
+      return;
+    }
+    request("/preview?case_id=" + caseId)
+      .then(set)
+      .catch((e) => fail(e.message));
+  }, [caseId]);
+  if (!initial)
+    return (
+      <main>
+        <Selector caseId={caseId} choose={choose} busy={false} />
+        <p role={failure ? "alert" : "status"}>
+          {failure || "Подготовка поля PowerLaw…"}
+        </p>
+      </main>
+    );
+  return <Experiment caseId={caseId} choose={choose} {...initial} />;
+}
+function Experiment({ caseId, choose, preview, profiles }: Props & Initial) {
   const step = caseId === STEP;
-  const preview = previews[caseId];
   const historyKey = step ? "hydro-step-v1" : "hydro-v1";
   const recordPrefix = step ? "step-exp-" : "exp-";
   const [n, setN] = useState(preview.n),
@@ -174,7 +201,7 @@ function Experiment({
     msg("");
     try {
       let selected: View | undefined;
-      if (local) {
+      if (__STATIC_DEMO__) {
         let list: Item[] = JSON.parse(localStorage.getItem(historyKey) || "[]");
         list = list
           .map((i) => ({ ...i, case_id: i.case_id ?? TRANSPORT }))
@@ -229,7 +256,9 @@ function Experiment({
         setCurve(data.convergence);
         id ??= data.items[0]?.id;
         if (id && !onlyList)
-          selected = await request("/" + id + "?case_id=" + caseId);
+          selected = await request(
+            "/" + id + "?format=field-v1&case_id=" + caseId,
+          );
       }
       setPage(targetPage);
       if (selected) {
@@ -342,9 +371,10 @@ function Experiment({
     await load(undefined, false, 0, 1, true);
     if (warning) msg(warning);
   }
-  const second = model?.field || s.exact;
-  const err = s.field.map((v, i) => Math.abs(v - second[i]));
-  const limit = Math.max(...s.field.map(Math.abs), ...second.map(Math.abs));
+  const first = s.solution?.values ?? s.field!;
+  const second = modelValues(run) ?? s.exact;
+  const err = first.map((v, i) => Math.abs(v - second[i]));
+  const limit = Math.max(...first.map(Math.abs), ...second.map(Math.abs));
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const changed = n !== s.n || (!step && (dt !== s.dt || Number(t) !== s.t));
   function download() {
@@ -669,7 +699,14 @@ function Experiment({
             </button>
           </div>
           <div className="metrics">
-            <b>МКО и точное решение</b>
+            <b>PowerLaw и точное решение</b>
+            <span data-testid="solver">
+              {local
+                ? "Демо · TypeScript"
+                : s.solution?.source === "powerlaw-native"
+                  ? "C++ · " + fmt(s.solution.duration_ms!) + " мс"
+                  : "Архив · версия не указана"}
+            </span>
             <span>RMSE　{fmt(s.rmse)}</span>
             <span>max |Δφ|　{fmt(s.max)}</span>
           </div>
@@ -710,7 +747,7 @@ function Experiment({
           >
             <Field
               title="Численное поле"
-              a={s.field}
+              a={first}
               limit={limit}
               step={step}
               diagonal={step}
@@ -729,7 +766,7 @@ function Experiment({
             />
           </div>
           {"section" in s ? (
-            <StepProfile />
+            profiles && <StepProfile profiles={profiles} />
           ) : (
             <div className="charts">
               <TransportProfile result={s} run={run} />

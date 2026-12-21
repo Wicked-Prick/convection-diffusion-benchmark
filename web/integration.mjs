@@ -10,8 +10,8 @@ import { liveProvider, attempt } from "./series.mjs";
 
 import { readFile } from "node:fs/promises";
 import { STEP, TRANSPORT } from "./cases.ts";
-import { solve } from "./solver.ts";
-import { solveStep } from "./step.ts";
+
+import { order } from "./field.ts";
 
 test("concurrent clients, failures, restart and nine live reservations with fake transport", async () => {
   const schema = "hydro_test_" + randomUUID().replaceAll("-", "");
@@ -33,7 +33,7 @@ test("concurrent clients, failures, restart and nine live reservations with fake
     return Response.json({
       model: "fixture",
       system_fingerprint: "fp",
-      usage: { total_tokens: 12 },
+      usage: { prompt_tokens: 7, completion_tokens: 5, total_tokens: 12 },
       choices: [
         {
           finish_reason: "stop",
@@ -92,6 +92,37 @@ test("concurrent clients, failures, restart and nine live reservations with fake
       await fetch(origin + "/api/" + index.runs[0].experiment)
     ).json();
     assert.equal(detail.runs.length, 3);
+    const view = await (
+      await fetch(origin + "/api/" + detail.id + "?format=field-v1")
+    ).json();
+    const native = view.result.solution;
+    const model = view.runs[0].solution;
+    for (const sol of [native, model]) {
+      assert.equal(sol.status, "valid");
+      assert.equal(sol.values.length, sol.nx * sol.ny);
+      assert.equal(sol.order, order);
+      assert.ok(sol.duration_ms >= 0);
+      assert.equal(sol.t, 0.05);
+    }
+    assert.equal(native.source, "powerlaw-native");
+    assert.equal(model.source, "deepseek");
+    assert.equal(model.inputTokens, 7);
+    assert.equal(model.outputTokens, 5);
+    assert.ok(!("inputTokens" in native));
+    assert.deepEqual(model.values, Array(64).fill(0));
+    assert.deepEqual(native.values, detail.result.field);
+    for (const rejected of view.runs.slice(1)) {
+      assert.ok(rejected.solution.reason);
+      assert.ok(!("values" in rejected.solution));
+    }
+    assert.ok(!JSON.stringify(view).includes("raw"));
+    const failed = await (
+      await fetch(
+        origin + "/api/" + index.runs[3].experiment + "?format=field-v1",
+      )
+    ).json();
+    assert.equal(failed.runs[0].solution.reason, "incomplete");
+    assert.ok(!("values" in failed.runs[0].solution));
     assert.equal(detail.runs[0].metadata.usage.total_tokens, 12);
     assert.equal(detail.runs[1].http, 429);
     assert.ok(!JSON.stringify(detail).includes(key));
@@ -139,7 +170,8 @@ test("migrate historical runs, isolate step records and reject step requests bef
       );
       await db("schema_versions").insert({ name });
     }
-    const result = solve(8, 0.005, 0.05);
+    // Legacy JSONB fixture, deliberately missing provenance and duration.
+    const result = { n: 8, dt: 0.005, t: 0.05, field: Array(64).fill(0.25) };
     const [old] = await db("experiments")
       .insert({ n: 8, dt: 0.005, t: 0.05, result })
       .returning("id");
@@ -189,7 +221,13 @@ test("migrate historical runs, isolate step records and reject step requests bef
     const { id } = await response.json();
     const record = await get("/" + id + "?case_id=" + STEP);
     assert.equal(record.case_id, STEP);
-    assert.deepEqual(record.result, solveStep(10));
+    assert.equal(record.result.field.length, 100);
+    assert.equal(record.result.fieldMeta.source, "powerlaw-native");
+    assert.equal(record.result.field[0], 50);
+    const legacy = await get("/" + old.id + "?format=field-v1");
+    assert.equal(legacy.result.solution.source, "legacy");
+    assert.equal(legacy.result.solution.duration_ms, null);
+    assert.deepEqual(legacy.result.solution.values, result.field);
     assert.equal(record.t, null);
     assert.equal(record.dt, null);
     await assert.rejects(
