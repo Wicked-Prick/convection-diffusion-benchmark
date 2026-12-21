@@ -61,7 +61,7 @@ void Dif::solve()
             QT[i] = (TEMPS[i][j] + AIM[i][j] * QT[i - 1]) / (DENOM + 1.e-30);
         }
 
-        for(i = L2 - 1; i > 1; --i)
+        for(i = L2 - 1; i >= 1; --i)
         {
             T[i][j] = T[i + 1][j] * PT[i] + QT[i];
         }
@@ -84,10 +84,10 @@ void Dif::solve()
         for( j = 1; j < M2; ++j)
         {
             DENOM = AP[i][j] - PT[j - 1] * AJM[i][j];
-            PT[j] = AIP[i][j] / (DENOM + 1.e-30);
+            PT[j] = AJP[i][j] / (DENOM + 1.e-30);
             QT[j] = (TEMPS[i][j] + AJM[i][j] * QT[j - 1]) / (DENOM + 1.e-30);
         }
-        for( j = M2 - 1; j > 1; --j)
+        for( j = M2 - 1; j >= 1; --j)
         {
             T[i][j] = T[i][j + 1] * PT[j] + QT[j];
         }
