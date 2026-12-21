@@ -1,0 +1,5 @@
+# Opt-in only via .devcontainer/start.sh paired-mock or paired-live.
+services:
+  web:
+    environment:
+      HYDRO_PAIRED: "1"

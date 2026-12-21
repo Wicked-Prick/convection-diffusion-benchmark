@@ -114,9 +114,9 @@ def transport(n, workers):
     solve_seconds = perf_counter() - start
     for k in range(1, STEPS + 1):
         t = DT*k
+        start = perf_counter()
         previous = u
         u = previous.copy()
-        start = perf_counter()
         for iterations in range(MAX_ITER + 1):
             r = defect(u, previous, t)
             norm = float(np.max(np.abs(r)))

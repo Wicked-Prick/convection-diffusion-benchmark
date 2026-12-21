@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 const cookieName = "__Host-hydro-session";
 const lifetime = 900_000;
 const ticketLifetime = 60_000;
-const actions = new Set([
+const baseActions = [
   "/api",
   "/api/origin-check",
   "/api/runs",
@@ -15,7 +15,7 @@ const actions = new Set([
       (kind) => "/api/hotspot/fields-v3/" + n + "/" + kind,
     ),
   ),
-]);
+];
 const fresh = () => randomBytes(32).toString("hex");
 const loopback = new Set();
 for (const scheme of ["http:", "https:"])
@@ -32,7 +32,16 @@ function sessionId(cookie = "") {
   if (/^[a-f0-9]{64}$/.test(value)) return value;
 }
 
-export function createProtection(origin, privateTunnel, now = Date.now) {
+export function createProtection(
+  origin,
+  privateTunnel,
+  now = Date.now,
+  pairedSlots = [],
+) {
+  const actions = new Set([
+    ...baseActions,
+    ...pairedSlots.map((id) => "/api/paired/" + id),
+  ]);
   const sessions = new Map();
   // Fetch Metadata is set by the browser. Never use Forwarded headers as proof.
   // Loopback is a possible tunnel rewrite, never sufficient to authorize a POST.

@@ -27,3 +27,9 @@ hotspot/*
 !refinement/step-protocol.mjs
 !refinement/step-*.test.mjs
 !refinement/step-mock.mjs
+!paired/
+paired/*
+!paired/*.tsx
+!paired/*.ts
+!paired/*.mjs
+!paired/*.d.mts

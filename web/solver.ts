@@ -6,7 +6,14 @@ export function errors(a: number[], b: number[]) {
     max: Math.max(...d),
   };
 }
-export function solve(n: number, dt: number, t: number) {
+// The benchmark calls precisely this path without the optional observer.
+// Every call includes assembly, factorisation and all backward Euler steps.
+export function solveNumerical(
+  n: number,
+  dt: number,
+  t: number,
+  observe?: (time: number, u: Float64Array, initial: Float64Array) => void,
+) {
   const steps = Math.round(t / dt);
   if (
     ![8, 16, 32, 64].includes(n) ||
@@ -29,8 +36,7 @@ export function solve(n: number, dt: number, t: number) {
       for (let j = 1; j <= end; j++) a[l + j] -= factor * a[k + j];
     }
   }
-  const u = initial.slice(),
-    history = [];
+  const u = initial.slice();
   for (let step = 1; step <= steps; step++) {
     const time = step * dt;
     for (let p = 0; p < m; p++) {
@@ -45,6 +51,14 @@ export function solve(n: number, dt: number, t: number) {
         v -= a[p * w + n + d] * u[p + d];
       u[p] = v / a[p * w + n];
     }
+    observe?.(time, u, initial);
+  }
+  return u;
+}
+
+export function solve(n: number, dt: number, t: number) {
+  const history: { time: number; rmse: number; max: number }[] = [];
+  const u = solveNumerical(n, dt, t, (time, u, initial) => {
     history.push({
       time,
       ...errors(
@@ -52,13 +66,17 @@ export function solve(n: number, dt: number, t: number) {
         Array.from(initial, (x) => x - time),
       ),
     });
-  }
+  });
   return {
     n,
     t,
     dt,
     field: [...u],
-    exact: Array.from(initial, (x) => x - t),
+    exact: Array.from(u, (_, p) => {
+      const x = ((p % n) + 0.5) / n,
+        y = (Math.floor(p / n) + 0.5) / n;
+      return x * x - y * y - t;
+    }),
     history,
     ...history.at(-1)!,
   };

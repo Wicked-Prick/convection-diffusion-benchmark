@@ -1,3 +1,4 @@
+import { Study } from "./paired/Study";
 import { StepStudy } from "./refinement/StepStudy";
 import { Hotspot } from "./hotspot/Hotspot";
 import { SamplePanel } from "./SamplePanel";
@@ -29,7 +30,7 @@ const localCurve = local
   : [];
 const pageSize = 10;
 const time = (slot: number) => [0.05, 0.1, 0.25][Math.floor((slot - 1) / 3)];
-type Selection = CaseId | "hotspot-v1";
+type Selection = CaseId | "hotspot-v1" | "paired-v1";
 function Selector({
   caseId,
   choose,
@@ -71,6 +72,7 @@ function Selector({
         >
           <option value={STEP}>§ 3.1 · Ступенька 0/100</option>
           <option value={TRANSPORT}>§ 3.2 · Конвекция и диффузия</option>
+          <option value="paired-v1">§ 3.1 и § 3.2 · Полные поля</option>
           {(!local || standalone) && (
             <option value="hotspot-v1">3 · Горячее пятно</option>
           )}
@@ -81,6 +83,17 @@ function Selector({
 }
 const archivedStudy = document.getElementById("step-series")?.textContent;
 function App() {
+  const paired = document.getElementById("paired-study")?.textContent;
+  if (paired)
+    return (
+      <main>
+        <header>
+          <b>Лаборатория переноса</b>
+          <span>Автономное сравнение</span>
+        </header>
+        <Study online={false} snapshot={JSON.parse(paired)} />
+      </main>
+    );
   if (archivedStudy)
     return (
       <main>
@@ -98,6 +111,13 @@ function InteractiveApp() {
   const [caseId, choose] = useState<Selection>(
     standalone ? "hotspot-v1" : STEP,
   );
+  if (caseId === "paired-v1")
+    return (
+      <main>
+        <Selector caseId={caseId} choose={choose} busy={false} />
+        <Study online={!local} />
+      </main>
+    );
   if (caseId === "hotspot-v1")
     return (
       <main>

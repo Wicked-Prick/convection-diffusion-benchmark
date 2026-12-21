@@ -8,7 +8,10 @@ export const studyGrids = Object.freeze([...stepGrids, 200, 500, 1000]);
 // coefficient reduces to max(-F,0). Both inflows have magnitude 2h.
 // Sweep from the two inlets, without imposing data on outflow faces.
 export function sweepStep(n: number, field: Float64Array) {
-  if (!studyGrids.includes(n) || field.length !== n * n)
+  if (
+    (!studyGrids.includes(n) && ![8, 16, 64].includes(n)) ||
+    field.length !== n * n
+  )
     throw RangeError("step grid");
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {

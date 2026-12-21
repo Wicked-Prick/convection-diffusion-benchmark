@@ -436,3 +436,99 @@ nav.step-tabs {
     padding: 14px 8px;
   }
 }
+.paired article,
+.paired .pair-table {
+  margin: 18px 0;
+}
+.paired [data-plot] {
+  max-width: 820px;
+  margin: auto;
+  padding: clamp(5px, 1vw, 16px);
+}
+.paired h2 {
+  margin-top: 25px;
+}
+.pair-table {
+  overflow-x: auto;
+  border-radius: 10px;
+}
+.pair-table table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #fff;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.pair-table th,
+.pair-table td {
+  padding: 8px;
+  text-align: right;
+  border-bottom: 1px solid #d6e1e3;
+}
+.pair-table th {
+  color: white;
+  background: #153942;
+}
+.pair-table td:first-child {
+  position: sticky;
+  left: 0;
+  background: white;
+}
+.pair-table .link {
+  padding: 0 2px;
+}
+.paired .bar button {
+  height: auto;
+  min-height: 44px;
+}
+@media (max-width: 920px) {
+  .pair-table table,
+  .pair-table tbody {
+    display: block;
+  }
+  .pair-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(100%);
+    overflow: hidden;
+  }
+  .pair-table tr {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    padding: 6px;
+    border-bottom: 1px solid #ccd9dd;
+  }
+  .pair-table tr:nth-child(odd) {
+    background: #f9fcfc;
+  }
+  .pair-table td {
+    white-space: normal;
+    grid-column: span 2;
+    text-align: left;
+    border: none;
+    line-height: 1.4;
+    padding: 5px;
+    overflow-wrap: anywhere;
+  }
+  .pair-table td:first-child,
+  .pair-table td:nth-child(6) {
+    grid-column: 1/-1;
+    background: transparent;
+  }
+  .pair-table td:first-child {
+    padding: 0 5px;
+  }
+  .pair-table td:nth-child(6) {
+    grid-row: 3;
+  }
+  .pair-table td:empty {
+    display: none;
+  }
+  .pair-table td[data-col]::before {
+    content: attr(data-col);
+    display: block;
+    color: #466069;
+    font-size: 12px;
+  }
+}

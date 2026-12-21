@@ -1,3 +1,5 @@
+import { slots, version as pairedVersion } from "./paired/plan.mjs";
+import { pairedRun, pairedRuns, reservePaired } from "./paired/runs.mjs";
 import { hotspotPage, hotspotRun, exportValues } from "./hotspot/runs.mjs";
 import { fields, protocol } from "./hotspot/field-reference.mjs";
 import { reserveField, fieldRun, fieldRuns } from "./hotspot/field-runs.mjs";
@@ -97,12 +99,25 @@ export function createApp(db, provider = { mode: "off" }) {
     throw Error(
       "Hotspot mode requires an isolated private Codespaces deployment",
     );
+  const paired = process.env.HYDRO_PAIRED === "1";
+  if (
+    paired &&
+    (samples ||
+      hotspot ||
+      !cloud ||
+      !tunnel ||
+      !["mock", "live"].includes(provider.mode))
+  )
+    throw Error(
+      "Paired mode requires an isolated private Codespaces deployment",
+    );
   if (hotspot) {
     reference();
     fields();
   }
   const profiles = samples ? loadProfiles() : null;
-  const protection = cloud && createProtection(cloud, tunnel);
+  const protection =
+    cloud && createProtection(cloud, tunnel, Date.now, paired ? slots : []);
   return createServer(async (req, res) => {
     const send = (
       data,
@@ -166,6 +181,46 @@ export function createApp(db, provider = { mode: "off" }) {
             "Адрес вкладки отличается от настроенного. Откройте приватный порт 3000 через Ports → Open in Browser",
           );
         return send({ ok: true });
+      }
+      if (path === "/api/paired" || path.startsWith("/api/paired/")) {
+        if (url.search) throw new InputError(400, "Лишние параметры");
+        const mode = paired ? provider.mode : "off";
+        if (req.method === "GET" && path === "/api/paired")
+          return send({ mode, runs: paired ? await pairedRuns(db, mode) : [] });
+        if (!paired) throw new InputError(403, "Сравнение полей отключено");
+        const id = path.slice("/api/paired/".length);
+        if (!slots.includes(id)) return send({}, 404);
+        if (req.method === "GET") {
+          const row = await pairedRun(db, mode, id);
+          if (!row) return send({}, 404);
+          res.setHeader(
+            "Content-Disposition",
+            'attachment; filename="' +
+              [pairedVersion, mode, id].join("-") +
+              '.json"',
+          );
+          return send(row);
+        }
+        if (req.method !== "POST") return send({}, 405);
+        const data = await readJson(req);
+        if (Object.keys(data).length !== 1 || !Object.hasOwn(data, "confirm"))
+          throw new InputError(400, "Проверьте поля запроса");
+        if (data.confirm !== [mode, pairedVersion, id].join("-"))
+          throw new InputError(409, "Подтвердите режим, задачу и сетку");
+        const job = await reservePaired(db, provider, id);
+        if (!job)
+          throw new InputError(
+            409,
+            "Слот занят или идёт другой запуск. Сверьте историю.",
+          );
+        if (mode === "mock") return send(await job.completion, 201);
+        job.completion.catch(() =>
+          console.error("Paired audit incomplete. Reservation retained."),
+        );
+        return send(
+          { mode, id, protocol: pairedVersion, status: "pending" },
+          202,
+        );
       }
       if (req.method === "GET" && path === "/api/hotspot") {
         const {
@@ -296,7 +351,7 @@ export function createApp(db, provider = { mode: "off" }) {
         return send(row, 201);
       }
       if (req.method === "POST" && path === "/api/runs") {
-        if (samples || hotspot)
+        if (samples || hotspot || paired)
           throw new InputError(403, "Прежняя серия отключена в этом режиме");
         const { slot, confirm } = await input(req, {
           [TRANSPORT]: ["slot", "confirm"],
@@ -346,18 +401,20 @@ export function createApp(db, provider = { mode: "off" }) {
             .limit(pageSize)
             .offset((page - 1) * pageSize),
           db("experiments").where({ case_id }).count("* as total").first(),
-          db("runs")
-            .where({ case_id })
-            .select(
-              "experiment",
-              "status",
-              "ms",
-              "slot",
-              "mode",
-              "created",
-              "http",
-            )
-            .orderBy("slot"),
+          paired
+            ? []
+            : db("runs")
+                .where({ case_id })
+                .select(
+                  "experiment",
+                  "status",
+                  "ms",
+                  "slot",
+                  "mode",
+                  "created",
+                  "http",
+                )
+                .orderBy("slot"),
         ]);
         return send({
           page,
@@ -368,7 +425,11 @@ export function createApp(db, provider = { mode: "off" }) {
           convergence: case_id === STEP ? [] : convergence,
           codespaces: Boolean(cloud),
           sampleMode: samples ? provider.mode : "off",
-          mode: samples || hotspot || case_id === STEP ? "off" : provider.mode,
+          pairedMode: paired ? provider.mode : "off",
+          mode:
+            samples || hotspot || paired || case_id === STEP
+              ? "off"
+              : provider.mode,
           runs,
         });
       }
@@ -380,7 +441,9 @@ export function createApp(db, provider = { mode: "off" }) {
           return send({ error: "Расчёт не найден" }, 404);
         return send({
           ...exp,
-          runs: await db("runs").where({ experiment: id }).orderBy("slot"),
+          runs: paired
+            ? []
+            : await db("runs").where({ experiment: id }).orderBy("slot"),
         });
       }
       if (path === "/")
