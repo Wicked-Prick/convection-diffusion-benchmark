@@ -17,12 +17,16 @@ void check(int nx, int ny) {
             u[i][j] = .3*i - .7*j;
             rhs[i][j] = i + .2*j;
         }
-    std::vector<double> p(std::max(nx, ny) + 1), q(p.size());
-    power::Sweeps lines{nx+1, ny+1, u, tmp, rhs, diag, west, east, south, north, p, q};
+#ifdef _OPENMP
+    const int workers = omp_get_max_threads();
+#else
+    const int workers = 1;
+#endif
+    std::vector<std::vector<double>> p(workers, std::vector<double>(std::max(nx, ny) + 1)), q = p;
+    power::Sweeps lines{nx+1, ny+1, u, tmp, rhs, diag, west, east, south, north, p, q, workers};
     for (bool x : {true, false}) {
         const Grid previous = u;
-        if (x) lines.x();
-        else lines.y();
+        lines.run(x, !x);
         const auto& horizontal = x ? u : previous;
         const auto& vertical = x ? previous : u;
         for (int i = 1; i <= nx; ++i)
@@ -41,3 +45,4 @@ int main() {
     check(2, 3);
     check(4, 5);
 }
+

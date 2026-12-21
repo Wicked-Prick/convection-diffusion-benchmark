@@ -8,11 +8,7 @@ namespace dif
 {
     class Dif
     {         
-        protected:
-            double Fe, Fw, Fs, Fn, De, Dw, Dn, Ds;
-            double DENSe, DENSw, DENSn, DENSs;
         public:       
-            void coeff_of_conduct(int i, int j);
             virtual void neighbor_coeff() = 0;
             virtual void solve();
             virtual double alpha_param(double );

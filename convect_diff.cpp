@@ -13,27 +13,30 @@ using namespace std;
 using namespace dif;
 using namespace var;
 
-void Dif::coeff_of_conduct(int i, int j)
+namespace {
+struct FaceTerms { double Fw, Fe, Fs, Fn, Dw, De, Ds, Dn; };
+
+FaceTerms face_terms(int i, int j)
 {
-    Dw = GAMI[i][j] * YCV[j] / XDIF[i];
-    De = GAMI[i + 1][j] * YCV[j] / XDIF[i + 1];
-    Ds = GAMJ[i][j] * XCV[i] / YDIF[j];
-    Dn = GAMJ[i][j + 1] * XCV[i] / YDIF[j + 1];
-    DENSw = RHO[i - 1][j] + (RHO[i][j] - RHO[i - 1][j]) * (XU[i] - X[i - 1]) / XDIF[i];
-    DENSe = RHO[i][j] + (RHO[i + 1][j] - RHO[i][j]) * (XU[i + 1] - X[i]) / XDIF[i + 1];
-    DENSs = RHO[i][j - 1] + (RHO[i][j] - RHO[i][j - 1]) * (YV[j] - Y[j - 1]) / YDIF[j];
-    DENSn = RHO[i][j] + (RHO[i][j + 1] - RHO[i][j]) * (YV[j + 1] - Y[j]) / YDIF[j + 1];
-    Fw = DENSw * U[i][j] * YCV[j];
-    Fe = DENSe * U[i][j] * YCV[j];
-    Fs = DENSs * V[i][j] * XCV[i];
-    Fn = DENSn * V[i][j] * XCV[i];
+    const double Dw = GAMI[i][j] * YCV[j] / XDIF[i];
+    const double De = GAMI[i + 1][j] * YCV[j] / XDIF[i + 1];
+    const double Ds = GAMJ[i][j] * XCV[i] / YDIF[j];
+    const double Dn = GAMJ[i][j + 1] * XCV[i] / YDIF[j + 1];
+    const double rw = RHO[i - 1][j] + (RHO[i][j] - RHO[i - 1][j]) * (XU[i] - X[i - 1]) / XDIF[i];
+    const double re = RHO[i][j] + (RHO[i + 1][j] - RHO[i][j]) * (XU[i + 1] - X[i]) / XDIF[i + 1];
+    const double rs = RHO[i][j - 1] + (RHO[i][j] - RHO[i][j - 1]) * (YV[j] - Y[j - 1]) / YDIF[j];
+    const double rn = RHO[i][j] + (RHO[i][j + 1] - RHO[i][j]) * (YV[j + 1] - Y[j]) / YDIF[j + 1];
+    return {rw * U[i][j] * YCV[j], re * U[i][j] * YCV[j],
+            rs * V[i][j] * XCV[i], rn * V[i][j] * XCV[i], Dw, De, Ds, Dn};
 }
+} // namespace
 
 void Dif::solve()
 {
-    power::Sweeps lines{L2, M2, T, TEMPS, B, AP, AIM, AIP, AJM, AJP, PT, QT};
-    lines.x();
-    lines.y();
+    const int workers = min(omp_get_max_threads(), max(L2 - 1, M2 - 1));
+    std::vector<std::vector<double>> pt(workers, std::vector<double>(max(L2, M2))), qt = pt;
+    power::Sweeps lines{L2, M2, T, TEMPS, B, AP, AIM, AIP, AJM, AJP, pt, qt, workers};
+    lines.run();
 }
 
 double Dif::alpha_param(double f)
@@ -113,11 +116,12 @@ void Dif::gamsor()
 
 void Power_law::neighbor_coeff()
 {
+    #pragma omp parallel for schedule(static)
     for(int j = 1; j < M2; ++j)
     {
         for(int i = 1; i < L2; ++i)
         {
-            coeff_of_conduct(i, j);
+            const auto [Fw, Fe, Fs, Fn, Dw, De, Ds, Dn] = face_terms(i, j);
             AIM[i][j] = power::neighbor(Dw, Fw);
             AIP[i][j] = power::neighbor(De, -Fe);
             AJM[i][j] = power::neighbor(Ds, Fs);
@@ -137,7 +141,7 @@ void QUICK::neighbor_coeff()
     {
         for(int i = 1; i < L2 ; ++i)
         {
-            coeff_of_conduct(i, j);
+            const auto [Fw, Fe, Fs, Fn, Dw, De, Ds, Dn] = face_terms(i, j);
             alpha_w = alpha_param(Fw);
             alpha_e = alpha_param(Fe);
             alpha_s = alpha_param(Fs);
@@ -188,7 +192,7 @@ void TVD::neighbor_coeff()
     {
         for( int i = 1; i < L2 ; ++i)
         {
-            coeff_of_conduct(i, j);
+            const auto [Fw, Fe, Fs, Fn, Dw, De, Ds, Dn] = face_terms(i, j);
             max_Fw = dmax1(0., Fw);
             max_Fe = dmax1(0., -Fe);
             max_Fs = dmax1(0., Fs);
@@ -521,3 +525,4 @@ int main()
     
     return 0;
 }
+

@@ -4,12 +4,12 @@
 
 namespace var
 {
-        const int L1 = 24 , M1 = 24, Lmax = 24;
+        const int L1 = 24, M1 = 24;
         const double eps = 1.e-5, alltime = 10.;
         static int L2, M2;
         static double TIME, DT, DX, XL, XLR, delT, delT1, RMAX, YL, YLR, DENOM, AP0;
         static std::vector<double>  X(L1), XU(L1), Y(M1), YV(M1), XDIF(L1), YDIF(M1), 
-                        XCV(L1), YCV(M1), PT(Lmax), QT(Lmax), RET(L1);
+                        XCV(L1), YCV(M1), RET(L1);
         static std::vector< std::vector <double> > U(L1, std::vector<double> (M1)), V(L1, std::vector<double> (M1)), T(L1, std::vector<double> (M1)),
                 Ta(L1, std::vector<double> (M1)), T1(L1, std::vector<double> (M1)), T0(L1, std::vector<double> (M1)), 
                 GAMI(L1, std::vector<double> (M1)), GAMJ(L1, std::vector<double> (M1)), CON(L1, std::vector<double> (M1)) , 

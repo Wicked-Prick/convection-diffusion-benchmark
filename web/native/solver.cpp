@@ -1,20 +1,55 @@
 #include "solver.hpp"
 #include "power_law.hpp"
+#include <cstdlib>
 
 namespace power {
+namespace {
+int worker_count(int n) {
+#ifdef _OPENMP
+    return std::getenv("OMP_NUM_THREADS") ? std::min(n, omp_get_max_threads()) : 1;
+#else
+    (void)n;
+    return 1;
+#endif
+}
+} // namespace
 
 // §3.1: both inflows are 2h. The zero-diffusion matrix is triangular in
 // y-major order, so forward substitution solves it without outer iterations.
 Diagnostics step(int n, double* field) {
     const double flux = 2. / n;
     const double weight = neighbor(0, flux) / (2 * flux);
+    // West and south lie on the preceding diagonal. Cells on one diagonal
+    // are independent; the barrier between diagonals is essential.
+    auto cell = [&](int i, int j) {
+        const int p = j * n + i;
+        const double west = i ? field[p - 1] : 100;
+        const double south = j ? field[p - n] : 0;
+        field[p] = weight * (west + south);
+    };
+#ifdef _OPENMP
+    const int workers = worker_count(n);
+    if (workers > 1) {
+        #pragma omp parallel num_threads(workers)
+        {
+            for (int d = 0; d < 2*n - 1; ++d) {
+                const int lo = std::max(0, d - n + 1), hi = std::min(n - 1, d);
+                #pragma omp for schedule(static)
+                for (int i = lo; i <= hi; ++i) cell(i, d - i);
+            }
+        }
+    } else
+#endif
+    {
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) cell(i,j);
+    }
     double residual = 0;
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < n; ++i) {
             const int p = j * n + i;
             const double west = i ? field[p - 1] : 100;
             const double south = j ? field[p - n] : 0;
-            field[p] = weight * (west + south);
             residual = std::max(residual, flux * std::abs(2 * field[p] - west - south));
         }
     return {residual, 1};
@@ -29,10 +64,12 @@ struct Transport {
     Grid T = grid(), tmp = grid(), B = grid(), AP = grid();
     Grid AIM = grid(), AIP = grid(), AJM = grid(), AJP = grid();
     Grid source = grid(), slope = grid();
-    std::vector<double> PT, QT;
+    const int workers;
+    std::vector<std::vector<double>> PT, QT;
 
     Transport(int size, double dt)
-        : n(size), h(1. / n), mass(h * h / dt), PT(n + 1), QT(n + 1) {
+        : n(size), h(1. / n), mass(h * h / dt), workers(worker_count(n)),
+          PT(workers, std::vector<double>(n + 1)), QT(workers, std::vector<double>(n + 1)) {
         for (int j = 1; j <= n; ++j)
             for (int i = 1; i <= n; ++i)
                 assemble(i, j);
@@ -78,10 +115,9 @@ struct Transport {
     }
 
     Diagnostics solve() {
-        Sweeps lines{n+1, n+1, T, tmp, B, AP, AIM, AIP, AJM, AJP, PT, QT};
+        Sweeps lines{n+1, n+1, T, tmp, B, AP, AIM, AIP, AJM, AJP, PT, QT, workers};
         for (int k = 1; k <= 4096; ++k) {
-            lines.x();
-            lines.y();
+            lines.run();
             const double r = residual();
             if (r <= tolerance) return {r, k};
         }
