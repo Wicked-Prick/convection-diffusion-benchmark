@@ -75,6 +75,12 @@ test("paired-v1: CSRF, five mock exports, durable reservations and concurrent li
   const gate = Promise.withResolvers();
   try {
     await migrate(db);
+    const blocked = await start({
+      mode: "live",
+      send: () => assert.fail("no prior mock"),
+    });
+    assert.equal((await blocked.get("/paired")).budget.reason, "mock_required");
+    assert.equal(await blocked.launch(ids[0]), 409);
     const c = await start({ mode: "mock" });
     const catalog = await c.get("?case_id=pure_convection_step");
     assert.equal(catalog.mode, "off");
@@ -123,24 +129,42 @@ test("paired-v1: CSRF, five mock exports, durable reservations and concurrent li
       );
       assert.equal(row.status, "valid");
       assert.equal(row.mode, "mock");
+      assert.equal(row.actual_count, row.expected);
+      assert.equal(row.finish_reason, "stop");
+      assert.equal(row.returned_model, "mock-only");
       assert.equal(await again.launch(id), 409);
     }
 
     // The first fake call blocks to expose the cross-slot race. It times out;
-    // the second fake call returns malformed data. Neither slot can be reused.
+    // The first gets a short counted response. The second times out and
+    // blocks all subsequent dispatches, even from a new process.
     let calls = 0;
     const fake = {
       mode: "live",
       async send() {
         if (++calls === 1) {
           await gate.promise;
-          throw new DOMException("discard-this", "TimeoutError");
+          return Response.json({
+            model: "deepseek-flash",
+            usage: {
+              prompt_tokens: 330,
+              completion_tokens: 42,
+              total_tokens: 372,
+            },
+            choices: [
+              {
+                finish_reason: "stop",
+                message: { role: "assistant", content: "0: 7 7 7" },
+              },
+            ],
+          });
         }
-        return Response.json({ choices: [], internal: "discard-this" });
+        throw new DOMException("discard-this", "TimeoutError");
       },
     };
     const live = await start(fake);
     assert.deepEqual((await live.get("/paired")).runs, []);
+    assert.equal((await live.get("/paired")).budget.nanoUSD, 135782400);
     assert.equal(await live.launch(ids[0]), 202);
     assert.equal((await live.get(path(ids[0]))).status, "pending");
     const restart = await start(fake);
@@ -157,9 +181,22 @@ test("paired-v1: CSRF, five mock exports, durable reservations and concurrent li
         row = await restart.get(p);
       }
       assert.equal(row.mode, "live");
-      assert.equal(row.status, i === 0 ? "timeout" : "invalid");
+      assert.equal(row.status, i === 0 ? "invalid" : "timeout");
+      if (i === 0) {
+        assert.equal(row.actual_count, 3);
+        assert.equal(row.expected, 64);
+        assert.equal(row.finish_reason, "stop");
+        assert.equal(row.usage.total, 372);
+        assert.equal(row.metrics, undefined);
+      } else {
+        assert.equal(row.actual_count, null);
+        assert.equal(row.finish_reason, null);
+        assert.equal(row.response_ms, null);
+      }
       assert.equal(await restart.launch(ids[i]), 409);
     }
+    assert.equal((await restart.get("/paired")).budget.allowed, false);
+    assert.equal(await restart.launch(ids[2]), 409);
     assert.equal(calls, 2);
     const rows = await db("paired_v1_runs");
     assert.equal(rows.length, 7);

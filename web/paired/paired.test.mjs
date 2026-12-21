@@ -237,3 +237,48 @@ test("one fake dispatch per slot, usage retained on rejection, no raw, guesses o
   }
   assert.equal(calls, 4);
 });
+
+test("five successful mock receipts required, reserve all remaining peak costs and close on unconfirmed usage", async () => {
+  const { assess } = await import("./budget.mjs");
+  const receipts = await Promise.all(
+    slots.map((id) => runOne(id, { mode: "mock" })),
+  );
+  assert.equal(assess(receipts.slice(1)).allowed, false);
+  assert.deepEqual(assess(receipts), {
+    allowed: true,
+    input: 10240,
+    output: 110592,
+    nanoUSD: 135782400,
+  });
+  const change = structuredClone(receipts);
+  change[0].request.max_tokens++;
+  assert.equal(assess(change).allowed, false);
+  const r = await runOne("step-8", {
+    mode: "live",
+    send: () =>
+      Response.json({
+        ...mockReply(8),
+        model: "deepseek-flash",
+        usage: {
+          prompt_tokens: 360,
+          completion_tokens: 260,
+          total_tokens: 620,
+        },
+      }),
+  });
+  assert.equal(r.status, "valid");
+  assert.equal(r.actual_count, 64);
+  assert.ok(r.response_ms <= r.ms && r.response_ms >= 0);
+  assert.equal(assess([...receipts, r]).allowed, true);
+  for (const mutation of [
+    { usage: null },
+    { usage: { input: 2049, output: 260, total: 2309 } },
+    { status: "pending" },
+    { status: "timeout" },
+    { http: 500 },
+    { returned_model: null },
+    { finish_reason: null },
+  ]) {
+    assert.equal(assess([...receipts, { ...r, ...mutation }]).allowed, false);
+  }
+});

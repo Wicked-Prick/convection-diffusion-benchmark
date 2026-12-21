@@ -1,5 +1,10 @@
 import { slots, version as pairedVersion } from "./paired/plan.mjs";
-import { pairedRun, pairedRuns, reservePaired } from "./paired/runs.mjs";
+import {
+  pairedBudget,
+  pairedRun,
+  pairedRuns,
+  reservePaired,
+} from "./paired/runs.mjs";
 import { hotspotPage, hotspotRun, exportValues } from "./hotspot/runs.mjs";
 import { fields, protocol } from "./hotspot/field-reference.mjs";
 import { reserveField, fieldRun, fieldRuns } from "./hotspot/field-runs.mjs";
@@ -186,7 +191,11 @@ export function createApp(db, provider = { mode: "off" }) {
         if (url.search) throw new InputError(400, "Лишние параметры");
         const mode = paired ? provider.mode : "off";
         if (req.method === "GET" && path === "/api/paired")
-          return send({ mode, runs: paired ? await pairedRuns(db, mode) : [] });
+          return send({
+            mode,
+            runs: paired ? await pairedRuns(db, mode) : [],
+            budget: mode === "live" ? await pairedBudget(db) : null,
+          });
         if (!paired) throw new InputError(403, "Сравнение полей отключено");
         const id = path.slice("/api/paired/".length);
         if (!slots.includes(id)) return send({}, 404);
@@ -211,7 +220,7 @@ export function createApp(db, provider = { mode: "off" }) {
         if (!job)
           throw new InputError(
             409,
-            "Слот занят или идёт другой запуск. Сверьте историю.",
+            "Слот занят или серия заблокирована. Проверьте пять пробных запусков, историю и расход.",
           );
         if (mode === "mock") return send(await job.completion, 201);
         job.completion.catch(() =>

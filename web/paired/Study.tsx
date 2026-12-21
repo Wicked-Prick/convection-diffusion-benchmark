@@ -9,6 +9,9 @@ type Run = {
   status: string;
   http?: number;
   ms?: number;
+  response_ms?: number;
+  actual_count?: number;
+  finish_reason?: string;
   usd?: number;
   values?: number[];
   usage?: {
@@ -53,6 +56,7 @@ export function Study({
     [mode, setMode] = useState<Mode>("off"),
     [note, setNote] = useState(""),
     [busy, lock] = useState(false),
+    [blocked, setBlocked] = useState(""),
     [slot, choose] = useState(slots[0]),
     [ready, arm] = useState(false),
     [device, deviceSet] = useState(false);
@@ -90,12 +94,20 @@ export function Study({
     const data = await request("/paired");
     setRuns(data.runs);
     setMode(data.mode);
+    setBlocked(
+      data.mode === "live" && data.budget?.allowed !== true
+        ? data.budget?.reason === "mock_required"
+          ? "Сначала нужны успешные проверки всех пяти сеток в режиме paired-mock."
+          : "Запуск заблокирован до проверки статуса и расхода. Обновите статус."
+        : "",
+    );
   }
   useEffect(() => {
     if (online) void action(refresh);
   }, [online]);
   function launch() {
-    if (!ready || reserved || pending || mode === "off" || !online) return;
+    if (blocked || !ready || reserved || pending || mode === "off" || !online)
+      return;
     if (
       !confirm(
         title(slot) +
@@ -130,7 +142,8 @@ export function Study({
       <p>
         Сравниваем все центры ячеек с аналитикой. Для ступеньки на диагонали
         принято 50. Время PowerLaw — медиана 15 серий после прогрева, включая
-        выделение памяти. Время API — от отправки до проверки ответа.
+        выделение памяти. Время API включает получение ответа, проверку и
+        сравнение принятого поля.
       </p>
       <div className="bar">
         <button
@@ -309,7 +322,7 @@ export function Study({
             </button>
             <button
               data-testid="pair-launch"
-              disabled={busy || !ready || !!reserved || pending}
+              disabled={!!blocked || busy || !ready || !!reserved || pending}
               onClick={launch}
             >
               {mode === "mock" ? "Проверить формат" : "Отправить один запрос"}
@@ -322,6 +335,7 @@ export function Study({
               Обновить статус
             </button>
           </div>
+          {blocked && <p role="alert">{blocked}</p>}
           <button
             className="link"
             onClick={() =>
@@ -339,13 +353,15 @@ export function Study({
               {r.diagnostic &&
                 "· " +
                   r.diagnostic.category +
-                  " · элементов " +
-                  (r.diagnostic.observed ?? "?") +
+                  " · чисел " +
+                  (r.actual_count ?? "?") +
                   " из " +
                   r.diagnostic.expected}{" "}
               {r.mode === "live" && r.ms != null && (
                 <span>
-                  · {num(r.ms)} мс{" "}
+                  · {r.finish_reason ?? "?"} · с проверкой {num(r.ms)} мс{" "}
+                  {r.response_ms != null &&
+                    "· до получения тела " + num(r.response_ms) + " мс "}
                   {r.usage &&
                     "· вход / выход / всего " +
                       [r.usage.input, r.usage.output, r.usage.total].join(

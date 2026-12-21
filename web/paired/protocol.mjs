@@ -172,6 +172,12 @@ export async function runOne(id, provider, timeoutMs = 600000) {
     n,
     task,
     created,
+    started_utc: created,
+    response_ms: null,
+    expected: n * n,
+    actual_count: null,
+    finish_reason: null,
+    returned_model: null,
     model: mode === "mock" ? "mock-only" : request.model,
     request,
     max_input_estimate: inputReserve,
@@ -196,8 +202,23 @@ export async function runOne(id, provider, timeoutMs = 600000) {
         : await provider.send(JSON.stringify(request), signal);
     audit.http = response.status;
     const text = await response.text();
+    // Wall time to last byte includes serialization, transport and reading.
+    audit.response_ms = performance.now() - start;
+    audit.received_utc = new Date().toISOString();
     signal.throwIfAborted();
     const data = envelope(text);
+    if (data?.model === audit.model) audit.returned_model = data.model;
+    const finish = data?.choices?.[0]?.finish_reason;
+    if (
+      [
+        "stop",
+        "length",
+        "content_filter",
+        "tool_calls",
+        "insufficient_system_resource",
+      ].includes(finish)
+    )
+      audit.finish_reason = finish;
     if (mode === "live" && data?.model === request.model)
       Object.assign(audit, accounting(data.usage, created));
     if (!response.ok) {
@@ -206,6 +227,10 @@ export async function runOne(id, provider, timeoutMs = 600000) {
     } else {
       const result = decode(text, n, mode);
       audit.diagnostic = result.diagnostic;
+      // Count only valid numeric tokens from identifiable rows. A missing
+      // index or an unreadable envelope is not evidence of a zero count.
+      if (result.diagnostic.lengths?.every(Number.isInteger))
+        audit.actual_count = result.diagnostic.numeric;
       audit.status = result.values ? "valid" : "invalid";
       // Test doubles prove parsing only. They cannot contribute scores or fields.
       if (result.values && mode === "live") {
@@ -225,5 +250,6 @@ export async function runOne(id, provider, timeoutMs = 600000) {
     delete audit.metrics;
   }
   audit.ms = performance.now() - start;
+  audit.finished_utc = new Date().toISOString();
   return audit;
 }
